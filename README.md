@@ -2,7 +2,7 @@
   <img src="docs/images/logo-readme.png" alt="Werkstatt Motion" width="760">
 </p>
 
-<p align="center"><strong>Alle Fahrzeuge, Arbeiten und offenen Zahlungen auf einen Blick.</strong></p>
+<p align="center"><strong>Alle Fahrzeuge, Kunden, Termine, Rechnungen und offenen Zahlungen auf einen Blick.</strong></p>
 
 Werkstatt Motion ist eine einfache Anwendung für den täglichen Werkstattbetrieb.
 Keine verschachtelten Menüs, kein unnötiger Papierkram – einfach öffnen und loslegen.
@@ -11,38 +11,40 @@ Keine verschachtelten Menüs, kein unnötiger Papierkram – einfach öffnen und
 
 ## Das Wichtigste im Überblick
 
-- Fahrzeuge und Kunden übersichtlich verwalten
+- Fahrzeuge, Kunden und Fuhrparks übersichtlich verwalten
 - Werkstatttermine direkt am Fahrzeug planen und im Kalender überblicken
 - Termine auf Wunsch im Google Kalender ansehen, etwa auf dem Handy
-- Arbeitsstand mit einem Klick markieren
-- TÜV und bestellte Teile im Blick behalten
-- Offene Zahlungen direkt sehen und als bezahlt markieren
+- Arbeitsstand mit einem Klick markieren und TÜV sowie bestellte Teile im Blick behalten
+- Kundenverzeichnis mit Anschriften, mehreren Stammfahrzeugen pro Kunde und Zusammenführen von Duplikaten
+- Rechnungen direkt aus Fahrzeugen, Kunden oder offenen Beträgen erstellen – offline als PDF, mit Live-Vorschau, GiroCode, Nummernkreis und Stornorechnung
+- Fahrzeugscheine auf Wunsch per Handy-QR-Code im WLAN oder Datei vom PC auslesen (Mistral EU OCR)
+- Offene Zahlungen direkt sehen, mit Rechnungen verknüpfen und als bezahlt markieren
 - Zusätzliche Kosten diskret in einem versteckten Bereich erfassen
-- Fahrzeuge schnell nach Kunde, Kennzeichen oder Modell finden
-- Erledigte Aufträge in der Historie nachschlagen
+- Fahrzeuge, Kunden, Rechnungen und erledigte Aufträge blitzschnell durchsuchen
 - Daten täglich automatisch sichern – zusätzlich auf einem USB-Stick oder Netzlaufwerk
 - Neue Versionen direkt in der App suchen und sicher installieren
-- Funktioniert auch ohne Internet
+- Funktioniert im Kern vollständig offline ohne Konto und ohne Internet
 
 ## So einfach geht's
 
 ### Zwischen Bereichen wechseln
 
 Links am Fensterrand liegt die Leiste mit den Bereichen **„Fahrzeuge“**,
-**„Kalender“** und **„Historie“**. Ein Klick wechselt direkt in den Bereich;
-der aktuelle Bereich ist blau markiert.
+**„Kalender“**, **„Kunden“**, **„Rechnungen“** und **„Historie“**. Ein Klick
+wechselt direkt in den Bereich; der aktuelle Bereich ist blau markiert.
 
 Jeder Bereich bringt seine eigene Kopfzeile mit: Die Suche und **„+ Fahrzeug“**
-stehen nur im Bereich **„Fahrzeuge“**, die Historie hat ihre eigene Suche, und
-der Kalender zeigt dort Monat und Navigation. Strg+F springt in die Suche des
-aktuellen Bereichs.
+beziehungsweise **„Fahrzeugschein scannen“** stehen im Bereich **„Fahrzeuge“**,
+**„Kunden“**, **„Rechnungen“** und **„Historie“** haben ihre eigene Suche, und
+der Kalender zeigt dort Monat und Navigation. **Strg+F** springt in die Suche
+des aktuellen Bereichs.
 
 Ganz unten in der Leiste liegen die **„Einstellungen“**. Dort steht jeder Bereich
-einzeln in einer Liste, daneben seine Einstellungen. Bereiche, die noch keine
-haben, zeigen einen Hinweis. Bei **„Fahrzeuge“** lassen sich die Spalten der
-Fahrzeugliste ein- und ausblenden und ihre Reihenfolge zurücksetzen. Unter den
-Bereichen steht die **„Datensicherung“** für die ganze App (siehe unten). Wo
-etwas eine Erklärung braucht, steht ein kleiner Info-Knopf (ⓘ): Beim
+einzeln in einer Liste, daneben seine Einstellungen – etwa Spaltenauswahl für
+**„Fahrzeuge“**, Google-Anbindung für **„Kalender“** sowie Betriebsangaben,
+Logo, Steuer und Nummernkreis für **„Rechnungen“**. Unter den Bereichen stehen
+die übergreifenden Punkte **„Fahrzeugschein-Scanner“** und **„Datensicherung“**.
+Wo etwas eine Erklärung braucht, steht ein kleiner Info-Knopf (ⓘ): Beim
 Darüberfahren oder Anklicken zeigt er, was dort passiert.
 
 ### Fahrzeug anlegen
@@ -118,6 +120,66 @@ den Kalender bei Google wieder. Die Verbindung ist freiwillig; ohne sie bleibt a
 auf diesem Computer. Wer die App selbst baut, findet die nötige Einrichtung bei
 Google in [docs/google-kalender.md](docs/google-kalender.md).
 
+### Kunden verwalten
+
+Über **„Kunden“** in der Leiste links öffnet sich das Kundenverzeichnis mit
+Name, Anschrift, Kontakt, Notizen, Stammfahrzeugen, Rechnungen und offenen
+Beträgen. Über **„+ Kunde“** lassen sich neue Kunden anlegen; neue Kunden aus
+der Fahrzeugliste oder gestellten Rechnungen übernimmt die App zudem automatisch,
+ohne gepflegte Stammdaten zu überschreiben.
+
+Zu jedem Kunden können beliebig viele Stammfahrzeuge samt Kennzeichen, FIN und
+Erstzulassung gepflegt werden (praktisch für Familien oder Firmen-Fuhrparks).
+Beim Anlegen von Fahrzeugen oder Rechnungen schlägt die App passende Kunden und
+Stammfahrzeuge direkt vor. Gibt es einen Kunden versehentlich doppelt, führt
+**„Zusammenführen“** Stammdaten, Fahrzeuge und laufende Vorgänge in einer Akte
+zusammen – bereits gestellte Rechnungen bleiben dabei unverändert, erscheinen
+aber gesammelt in der Ziel-Kundenakte.
+
+### Rechnungen schreiben
+
+Über **„Rechnungen“** in der Leiste links – oder direkt aus einem Fahrzeug,
+einem offenen Betrag oder einer Kundenakte – entsteht ein Entwurf. Positionen,
+Preise, Steuersätze, Zahlungsart und Texte lassen sich frei bearbeiten, während
+die Live-Vorschau daneben sofort das fertige Dokument zeigt. Häufig genutzte
+Leistungen merkt sich die App als Vorschläge.
+
+Einmalig unter **„Einstellungen“ › „Rechnungen“** werden die eigenen
+Betriebsangaben (Name, Anschrift, Steuernummer/USt-IdNr.), optional ein Logo,
+Akzentfarbe, Brutto-/Nettopreise oder Kleinunternehmerregelung (§ 19 UStG),
+Bankverbindung samt Überweisungs-QR-Code (**GiroCode**), Nummernkreis und
+Textbausteine hinterlegt. Auf Wunsch legt die App automatisch einen Entwurf an,
+sobald ein Fahrzeug auf **„Fertig“** steht, und speichert jede gestellte Rechnung
+zusätzlich als PDF in einem gewählten Ablageordner (`<Ordner>/<Jahr>/<Datei>.pdf`).
+
+Mit dem Stellen vergibt die App die nächste Rechnungsnummer und friert Inhalt
+und Betriebsangaben unveränderlich ein. Der Betrag landet automatisch bei den
+offenen Zahlungen – bei Bar- oder Kartenzahlung direkt als bezahlt. Ist eine
+Korrektur nötig, erzeugt ein Klick eine passende Stornorechnung. Alle PDFs
+entstehen vollständig offline direkt in der App und lassen sich sofort öffnen,
+drucken oder speichern.
+
+### Fahrzeugschein scannen
+
+In **„Fahrzeuge“** und im Rechnungsentwurf öffnet **„Fahrzeugschein scannen“**
+den Scanner für deutsche Zulassungsbescheinigungen Teil I:
+
+- **Mit dem Handy im WLAN:** Die App zeigt einen Einmal-QR-Code für einen
+  kurzlebigen lokalen Upload im eigenen WLAN. Nach dem Abfotografieren schließt
+  die Verbindung sofort wieder.
+- **Datei vom PC:** Alternativ lässt sich direkt ein Foto (JPG/PNG) oder PDF
+  auswählen.
+
+Alle ausgelesenen Angaben (Halter, Anschrift, Marke/Modell, Kennzeichen, FIN und
+Erstzulassung) erscheinen zunächst zur Prüfung und Korrektur und können auf
+Wunsch direkt im Kundenverzeichnis und als Stammfahrzeug gespeichert werden.
+
+Für die Texterkennung wird unter **„Einstellungen“ › „Fahrzeugschein-Scanner“**
+ein eigener Mistral API-Key hinterlegt. Alle Anfragen gehen ausschließlich an
+den EU-Endpunkt (`api.eu.mistral.ai`), der Schlüssel liegt im Schlüsselspeicher
+des Betriebssystems, und das Foto wird in Werkstatt Motion nie gespeichert. Die
+Funktion ist freiwillig – ohne sie bleibt die App vollständig offline.
+
 ### Historie öffnen
 
 Über **„Historie“** in der Leiste links werden abgeschlossene Fahrzeuge als
@@ -182,7 +244,7 @@ Die bereitgestellten Linux-Pakete sind für 64-Bit-PCs (`x86_64`) vorgesehen.
 
 Beim Start prüft Werkstatt Motion, ob es eine neue Version gibt. Ist eine
 verfügbar, erscheint oben rechts neben dem Drei-Punkte-Menü ein kleiner Knopf
-mit der Versionsnummer, zum Beispiel **„Update 1.5.0“**. Ein Klick darauf
+mit der Versionsnummer, zum Beispiel **„Update 2.0.0“**. Ein Klick darauf
 installiert das Update; der Knopf zeigt dabei den Fortschritt, danach startet
 die App neu. Über **„Nach Updates suchen“** im Drei-Punkte-Menü lässt sich
 jederzeit auch von Hand nachsehen.
@@ -248,9 +310,12 @@ App die heutige Kopie beim nächsten Prüflauf nach.
 **„Jetzt sichern“** schreibt sofort eine Sicherung in den zweiten Speicherort
 (`manuell-<Datum>_<Uhrzeit>.werkstattbackup`); manuelle Sicherungen löscht die
 App nie. Ist noch kein zweiter Speicherort eingerichtet, fragt sie wie das Menü
-**„Backup“** nach dem Ziel. Die Wahl des Ordners steht in der Datei
-`sicherung.json` neben der Datenbank und bleibt auch nach einer
-Wiederherstellung erhalten.
+**„Backup“** nach dem Ziel. Jede Sicherung enthält die gesamte Datenbank samt
+Fahrzeugen, Kunden, Stammfahrzeugen, Rechnungen, Rechnungs-Logo und
+Einstellungen. Rechnergebundene Ordner-Einstellungen (`sicherung.json`,
+`rechnungen.json`) sowie Schlüssel im Betriebssystem-Schlüsselspeicher (wie der
+optionale Google-Zugang oder Mistral API-Key) bleiben bewusst auf dem jeweiligen
+Computer und werden bei einer Wiederherstellung nicht überschrieben.
 
 ### Backup von Hand
 
