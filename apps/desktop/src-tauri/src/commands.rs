@@ -12,15 +12,30 @@ use zeroize::Zeroizing;
 
 use crate::backup::{self, BackupStatus, ValidatedBackup, BACKUP_FILE_EXTENSION};
 use crate::crypto::{self, SecretKey};
+use crate::customers::{
+    self, Customer, CustomerDetail, CustomerInput, CustomerSummary, CustomerVehicle,
+    CustomerVehicleInput,
+};
 use crate::db;
 use crate::error::ApiError;
 use crate::google::{self, ClientCredentials, GoogleState, GoogleStatus, ReqwestApi, Urls};
 use crate::hidden;
+use crate::invoice;
+use crate::invoice::files::{self as invoice_files, FileSettings};
+use crate::invoice::model::{
+    CatalogEntry, InvoiceDetail, InvoiceDoc, InvoiceSettings, InvoiceSettingsView, InvoiceSummary,
+    NewDraft, RecipientSuggestion,
+};
+use crate::invoice::store as invoices;
 use crate::keys::{self, KeyMaterial, KeyStore};
 use crate::models::{
     CustomerSuggestion, HiddenEntry, HiddenEntryPatch, NewHiddenEntry, NewPayment, NewVehicle,
     Payment, PaymentPatch, SecretHistoryEntry, UiPreferences, Vehicle, VehicleHistory,
     VehiclePatch, VehicleStatusField,
+};
+use crate::scanner::{
+    self, ExtractedRegistration, MistralApi, ReqwestMistralApi, ScanPollStatus, ScanSessionInfo,
+    ScannerState, ScannerStatus,
 };
 
 /// Datenbankzustand: Die App startet auch, wenn die Datenbank nicht geöffnet
@@ -144,6 +159,10 @@ pub struct StoragePaths {
     pub settings_path: PathBuf,
     /// Verbindung zu Google Kalender (ohne Geheimnisse), neben der Datenbank.
     pub google_path: PathBuf,
+    /// Ablageordner der Rechnungen (gehört zu diesem Rechner), neben der Datenbank.
+    pub invoice_settings_path: PathBuf,
+    /// Ordner für Rechnungen, die zum Ansehen oder Drucken geöffnet werden.
+    pub invoices_dir: PathBuf,
 }
 
 /// Ordner der installierten Programmdatei. Bei einem AppImage zeigt
@@ -1158,6 +1177,547 @@ pub async fn google_disconnect(
     google::disconnect(&ctx, delete_calendar && creds.is_some()).await?;
     let vehicles = vehicle_snapshot(&db).unwrap_or_default();
     Ok(google_status_from(&paths, &vehicles))
+}
+
+// ---------- Kunden ----------
+
+#[tauri::command]
+pub fn list_customers(state: State<'_, Db>) -> Result<Vec<CustomerSummary>, ApiError> {
+    let state = state.lock()?;
+    customers::list_customers(state.conn()?)
+}
+
+#[tauri::command]
+pub fn get_customer(state: State<'_, Db>, id: String) -> Result<CustomerDetail, ApiError> {
+    let state = state.lock()?;
+    customers::get_customer(state.conn()?, &id)
+}
+
+#[tauri::command]
+pub fn create_customer(
+    state: State<'_, Db>,
+    input: CustomerInput,
+) -> Result<Customer, ApiError> {
+    let state = state.lock()?;
+    customers::create_customer(state.conn()?, input)
+}
+
+#[tauri::command]
+pub fn update_customer(
+    state: State<'_, Db>,
+    id: String,
+    input: CustomerInput,
+) -> Result<Customer, ApiError> {
+    let state = state.lock()?;
+    customers::update_customer(state.conn()?, &id, input)
+}
+
+#[tauri::command]
+pub fn archive_customer(state: State<'_, Db>, id: String) -> Result<(), ApiError> {
+    let state = state.lock()?;
+    customers::archive_customer(state.conn()?, &id)
+}
+
+#[tauri::command]
+pub fn restore_customer(state: State<'_, Db>, id: String) -> Result<Customer, ApiError> {
+    let state = state.lock()?;
+    customers::restore_customer(state.conn()?, &id)
+}
+
+#[tauri::command]
+pub fn merge_customers(
+    state: State<'_, Db>,
+    target_id: String,
+    source_id: String,
+) -> Result<CustomerDetail, ApiError> {
+    let state = state.lock()?;
+    customers::merge_customers(state.conn()?, &target_id, &source_id)
+}
+
+#[tauri::command]
+pub fn create_customer_vehicle(
+    state: State<'_, Db>,
+    customer_id: String,
+    input: CustomerVehicleInput,
+) -> Result<CustomerVehicle, ApiError> {
+    let state = state.lock()?;
+    customers::create_customer_vehicle(state.conn()?, &customer_id, input)
+}
+
+#[tauri::command]
+pub fn update_customer_vehicle(
+    state: State<'_, Db>,
+    id: String,
+    input: CustomerVehicleInput,
+) -> Result<CustomerVehicle, ApiError> {
+    let state = state.lock()?;
+    customers::update_customer_vehicle(state.conn()?, &id, input)
+}
+
+#[tauri::command]
+pub fn archive_customer_vehicle(state: State<'_, Db>, id: String) -> Result<(), ApiError> {
+    let state = state.lock()?;
+    customers::archive_customer_vehicle(state.conn()?, &id)
+}
+
+#[tauri::command]
+pub fn restore_customer_vehicle(
+    state: State<'_, Db>,
+    id: String,
+) -> Result<CustomerVehicle, ApiError> {
+    let state = state.lock()?;
+    customers::restore_customer_vehicle(state.conn()?, &id)
+}
+
+#[tauri::command]
+pub fn list_customer_vehicles_by_name(
+    state: State<'_, Db>,
+    customer_name: String,
+) -> Result<Vec<CustomerVehicle>, ApiError> {
+    let state = state.lock()?;
+    customers::list_vehicles_by_customer_name(state.conn()?, &customer_name)
+}
+
+// ---------- Rechnungen ----------
+
+#[tauri::command]
+pub fn list_invoices(state: State<'_, Db>) -> Result<Vec<InvoiceSummary>, ApiError> {
+    let state = state.lock()?;
+    invoices::list_invoices(state.conn()?)
+}
+
+#[tauri::command]
+pub fn get_invoice(state: State<'_, Db>, id: String) -> Result<InvoiceDetail, ApiError> {
+    let state = state.lock()?;
+    invoices::get_invoice(state.conn()?, &id)
+}
+
+/// Legt einen Entwurf an: leer, aus einem Fahrzeug, aus einem offenen Betrag oder als
+/// Kopie. Gibt es zu Fahrzeug oder Betrag schon einen Entwurf, kommt dieser zurück.
+#[tauri::command]
+pub fn create_invoice_draft(
+    state: State<'_, Db>,
+    input: NewDraft,
+) -> Result<InvoiceDetail, ApiError> {
+    let state = state.lock()?;
+    invoices::create_draft(state.conn()?, input)
+}
+
+#[tauri::command]
+pub fn update_invoice_draft(
+    state: State<'_, Db>,
+    id: String,
+    doc: InvoiceDoc,
+) -> Result<InvoiceDetail, ApiError> {
+    let state = state.lock()?;
+    invoices::update_draft(state.conn()?, &id, doc)
+}
+
+#[tauri::command]
+pub fn discard_invoice_draft(state: State<'_, Db>, id: String) -> Result<(), ApiError> {
+    let state = state.lock()?;
+    invoices::discard_draft(state.conn()?, &id)
+}
+
+#[tauri::command]
+pub fn restore_invoice_draft(state: State<'_, Db>, id: String) -> Result<InvoiceDetail, ApiError> {
+    let state = state.lock()?;
+    invoices::restore_draft(state.conn()?, &id)
+}
+
+/// Eine gerade gestellte Rechnung (oder Stornorechnung) und was aus der automatischen
+/// Ablage als PDF geworden ist.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssuedInvoice {
+    pub invoice: InvoiceDetail,
+    /// Wohin das PDF gelegt wurde; `None` ohne Ablageordner.
+    pub exported_path: Option<String>,
+    /// Grund, falls die Ablage nicht geklappt hat. Die Rechnung ist trotzdem gestellt.
+    pub export_error: Option<String>,
+}
+
+/// Legt das PDF einer gestellten Rechnung im Ablageordner ab, falls einer eingerichtet
+/// ist. Ein Fehler dabei macht das Stellen nicht rückgängig: Die Rechnung steht in der
+/// Datenbank, das PDF lässt sich jederzeit neu erzeugen.
+fn export_issued(db: &Db, paths: &StoragePaths, invoice: InvoiceDetail) -> IssuedInvoice {
+    let Some(dir) = invoice_files::load_settings(&paths.invoice_settings_path).export_dir else {
+        return IssuedInvoice {
+            invoice,
+            exported_path: None,
+            export_error: None,
+        };
+    };
+    // Das Schreiben läuft ohne Datenbanksperre: Der Ordner kann ein langsames
+    // Netzlaufwerk sein.
+    let rendered = db
+        .lock()
+        .and_then(|state| invoice::render_pdf(state.conn()?, &invoice.summary.id));
+    let exported = rendered.and_then(|(name, bytes)| {
+        let year = invoice.summary.invoice_date.get(..4).unwrap_or("0000");
+        invoice_files::export(Path::new(&dir), year, &name, &bytes)
+    });
+    match exported {
+        Ok(path) => IssuedInvoice {
+            invoice,
+            exported_path: Some(path.display().to_string()),
+            export_error: None,
+        },
+        Err(err) => IssuedInvoice {
+            invoice,
+            exported_path: None,
+            export_error: Some(err.message),
+        },
+    }
+}
+
+/// Stellt die Rechnung: vergibt die Nummer, friert sie ein und setzt den Betrag unter
+/// die offenen Zahlungen. Danach ist sie unveränderlich.
+#[tauri::command]
+pub async fn issue_invoice(
+    state: State<'_, Db>,
+    paths: State<'_, StoragePaths>,
+    id: String,
+) -> Result<IssuedInvoice, ApiError> {
+    let invoice = {
+        let state = state.lock()?;
+        invoices::issue(state.conn()?, &id)?
+    };
+    Ok(export_issued(&state, &paths, invoice))
+}
+
+/// Storniert eine gestellte Rechnung und liefert die Stornorechnung.
+#[tauri::command]
+pub async fn cancel_invoice(
+    state: State<'_, Db>,
+    paths: State<'_, StoragePaths>,
+    id: String,
+) -> Result<IssuedInvoice, ApiError> {
+    let cancellation = {
+        let state = state.lock()?;
+        invoices::cancel(state.conn()?, &id)?
+    };
+    Ok(export_issued(&state, &paths, cancellation))
+}
+
+#[tauri::command]
+pub fn set_invoice_paid(
+    state: State<'_, Db>,
+    id: String,
+    paid: bool,
+) -> Result<InvoiceDetail, ApiError> {
+    let state = state.lock()?;
+    invoices::set_paid(state.conn()?, &id, paid)
+}
+
+/// Die Seiten einer Rechnung als Vorschau (SVG, Base64) – derselbe Satz wie im PDF.
+#[tauri::command]
+pub async fn preview_invoice(state: State<'_, Db>, id: String) -> Result<Vec<String>, ApiError> {
+    let state = state.lock()?;
+    invoice::render_preview(state.conn()?, &id)
+}
+
+/// Die Musterrechnung mit den aktuellen Einstellungen, für die Einstellungsseite.
+#[tauri::command]
+pub async fn preview_invoice_sample(state: State<'_, Db>) -> Result<Vec<String>, ApiError> {
+    let state = state.lock()?;
+    invoice::render_sample(state.conn()?)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedFile {
+    pub saved: bool,
+    pub path: Option<String>,
+}
+
+/// Speichert die Rechnung als PDF über den nativen Speichern-Dialog.
+#[tauri::command]
+pub async fn save_invoice_pdf(
+    app: tauri::AppHandle,
+    state: State<'_, Db>,
+    id: String,
+) -> Result<SavedFile, ApiError> {
+    let (name, bytes) = {
+        let state = state.lock()?;
+        invoice::render_pdf(state.conn()?, &id)?
+    };
+    let picked = app
+        .dialog()
+        .file()
+        .add_filter("PDF", &["pdf"])
+        .set_file_name(&name)
+        .blocking_save_file();
+    let Some(file_path) = picked else {
+        return Ok(SavedFile {
+            saved: false,
+            path: None,
+        });
+    };
+    let path = file_path
+        .into_path()
+        .map_err(|_| ApiError::invoice("Ungültiger Speicherort"))?;
+    std::fs::write(&path, bytes)
+        .map_err(|_| ApiError::invoice("Die PDF-Datei konnte nicht geschrieben werden"))?;
+    Ok(SavedFile {
+        saved: true,
+        path: Some(path.display().to_string()),
+    })
+}
+
+/// Öffnet die Rechnung im PDF-Programm des Rechners, zum Ansehen und Drucken.
+#[tauri::command]
+pub async fn open_invoice_pdf(
+    state: State<'_, Db>,
+    paths: State<'_, StoragePaths>,
+    id: String,
+) -> Result<String, ApiError> {
+    let (name, bytes) = {
+        let state = state.lock()?;
+        invoice::render_pdf(state.conn()?, &id)?
+    };
+    let path = invoice_files::write_for_opening(&paths.invoices_dir, &name, &bytes)?;
+    invoice_files::open_file(&path)?;
+    Ok(path.display().to_string())
+}
+
+/// Einstellungen samt nächster Nummer, Logo und Ablageordner.
+fn invoice_settings_view(db: &Db, paths: &StoragePaths) -> Result<InvoiceSettingsView, ApiError> {
+    let mut view = {
+        let state = db.lock()?;
+        invoices::settings_view(state.conn()?)?
+    };
+    view.export_dir = invoice_files::load_settings(&paths.invoice_settings_path).export_dir;
+    Ok(view)
+}
+
+#[tauri::command]
+pub fn get_invoice_settings(
+    state: State<'_, Db>,
+    paths: State<'_, StoragePaths>,
+) -> Result<InvoiceSettingsView, ApiError> {
+    invoice_settings_view(&state, &paths)
+}
+
+#[tauri::command]
+pub fn update_invoice_settings(
+    state: State<'_, Db>,
+    paths: State<'_, StoragePaths>,
+    settings: InvoiceSettings,
+) -> Result<InvoiceSettingsView, ApiError> {
+    {
+        let state = state.lock()?;
+        invoices::update_settings(state.conn()?, settings)?;
+    }
+    invoice_settings_view(&state, &paths)
+}
+
+/// Lässt ein Logo (PNG oder JPEG) über den nativen Datei-Dialog wählen. Bricht man den
+/// Dialog ab, bleibt alles, wie es war.
+#[tauri::command]
+pub async fn choose_invoice_logo(
+    app: tauri::AppHandle,
+    state: State<'_, Db>,
+    paths: State<'_, StoragePaths>,
+) -> Result<InvoiceSettingsView, ApiError> {
+    let picked = app
+        .dialog()
+        .file()
+        .add_filter("Bild (PNG, JPEG)", &["png", "jpg", "jpeg"])
+        .blocking_pick_file();
+    if let Some(file_path) = picked {
+        let unreadable = || ApiError::invoice("Das Bild konnte nicht gelesen werden");
+        let path = file_path.into_path().map_err(|_| unreadable())?;
+        // Erst die Größe prüfen, dann lesen: Niemand soll versehentlich ein Video laden.
+        let size = std::fs::metadata(&path).map_err(|_| unreadable())?.len();
+        if size > invoice::image::MAX_LOGO_BYTES as u64 {
+            return Err(ApiError::validation(
+                "logo",
+                "Das Bild ist zu groß. Bitte eine Datei mit höchstens 1 MB wählen.",
+            ));
+        }
+        let bytes = std::fs::read(&path).map_err(|_| unreadable())?;
+        let state = state.lock()?;
+        invoices::set_logo(state.conn()?, &bytes)?;
+    }
+    invoice_settings_view(&state, &paths)
+}
+
+#[tauri::command]
+pub fn clear_invoice_logo(
+    state: State<'_, Db>,
+    paths: State<'_, StoragePaths>,
+) -> Result<InvoiceSettingsView, ApiError> {
+    {
+        let state = state.lock()?;
+        invoices::clear_logo(state.conn()?)?;
+    }
+    invoice_settings_view(&state, &paths)
+}
+
+/// Legt fest, mit welcher Zahl die nächste Rechnung weitergeht.
+#[tauri::command]
+pub fn set_next_invoice_number(
+    state: State<'_, Db>,
+    paths: State<'_, StoragePaths>,
+    next: i64,
+) -> Result<InvoiceSettingsView, ApiError> {
+    {
+        let state = state.lock()?;
+        invoices::set_next_counter(state.conn()?, next)?;
+    }
+    invoice_settings_view(&state, &paths)
+}
+
+/// Lässt den Ablageordner über den nativen Ordner-Dialog wählen.
+#[tauri::command]
+pub async fn choose_invoice_export_dir(
+    app: tauri::AppHandle,
+    state: State<'_, Db>,
+    paths: State<'_, StoragePaths>,
+) -> Result<InvoiceSettingsView, ApiError> {
+    if let Some(picked) = app.dialog().file().blocking_pick_folder() {
+        let dir = picked
+            .into_path()
+            .map_err(|_| ApiError::invoice("Ungültiger Ordner"))?;
+        invoice_files::save_settings(
+            &paths.invoice_settings_path,
+            &FileSettings {
+                export_dir: Some(dir.display().to_string()),
+            },
+        )?;
+    }
+    invoice_settings_view(&state, &paths)
+}
+
+/// Entfernt den Ablageordner. Schon abgelegte Rechnungen bleiben dort liegen.
+#[tauri::command]
+pub fn clear_invoice_export_dir(
+    state: State<'_, Db>,
+    paths: State<'_, StoragePaths>,
+) -> Result<InvoiceSettingsView, ApiError> {
+    invoice_files::save_settings(&paths.invoice_settings_path, &FileSettings::default())?;
+    invoice_settings_view(&state, &paths)
+}
+
+#[tauri::command]
+pub fn list_invoice_catalog(state: State<'_, Db>) -> Result<Vec<CatalogEntry>, ApiError> {
+    let state = state.lock()?;
+    invoices::list_catalog(state.conn()?)
+}
+
+#[tauri::command]
+pub fn list_invoice_recipients(state: State<'_, Db>) -> Result<Vec<RecipientSuggestion>, ApiError> {
+    let state = state.lock()?;
+    invoices::list_recipients(state.conn()?)
+}
+
+// ---------- Fahrzeugschein-Scanner (Handy-QR + Mistral EU OCR) ----------
+
+fn require_mistral_key(vault: &Vault) -> Result<Zeroizing<String>, ApiError> {
+    let key = {
+        let state = vault.lock()?;
+        scanner::load_api_key(state.store.as_ref())?
+    };
+    key.ok_or_else(|| {
+        ApiError::scanner(
+            "Kein Mistral API-Key eingerichtet. Bitte hinterlege ihn zuerst in den Einstellungen.",
+        )
+    })
+}
+
+/// Stand der Scanner-Einrichtung (gibt niemals den API-Key zurück).
+#[tauri::command]
+pub fn get_scanner_status(vault: State<'_, Vault>) -> Result<ScannerStatus, ApiError> {
+    let state = vault.lock()?;
+    scanner::status_from_store(state.store.as_ref())
+}
+
+/// Prüft einen neuen Mistral API-Key gegen den EU-Endpunkt und speichert ihn im
+/// Schlüsselspeicher des Betriebssystems.
+#[tauri::command]
+pub async fn save_mistral_api_key(
+    vault: State<'_, Vault>,
+    api_key: String,
+) -> Result<ScannerStatus, ApiError> {
+    let key = scanner::validate_api_key_input(&api_key)?;
+    let api = ReqwestMistralApi::eu()?;
+    api.verify_key(&key).await?;
+    let state = vault.lock()?;
+    scanner::save_api_key(state.store.as_ref(), &key)?;
+    scanner::status_from_store(state.store.as_ref())
+}
+
+/// Entfernt den gespeicherten Mistral API-Key aus dem Schlüsselspeicher.
+#[tauri::command]
+pub fn clear_mistral_api_key(vault: State<'_, Vault>) -> Result<ScannerStatus, ApiError> {
+    let state = vault.lock()?;
+    scanner::clear_api_key(state.store.as_ref())?;
+    scanner::status_from_store(state.store.as_ref())
+}
+
+/// Prüft den gespeicherten Mistral API-Key gegen den EU-Endpunkt.
+#[tauri::command]
+pub async fn test_mistral_api_key(vault: State<'_, Vault>) -> Result<(), ApiError> {
+    let key = require_mistral_key(&vault)?;
+    let api = ReqwestMistralApi::eu()?;
+    api.verify_key(&key).await
+}
+
+/// Startet den temporären lokalen WLAN-Server und liefert QR-Code samt Sitzungs-ID.
+#[tauri::command]
+pub async fn start_phone_scan(
+    vault: State<'_, Vault>,
+    scanner_state: State<'_, ScannerState>,
+) -> Result<ScanSessionInfo, ApiError> {
+    let key = require_mistral_key(&vault)?;
+    scanner_state.start_phone_scan(key).await
+}
+
+/// Fragt den Fortschritt der laufenden Handy-Sitzung ab.
+#[tauri::command]
+pub fn poll_phone_scan(
+    scanner_state: State<'_, ScannerState>,
+    session_id: String,
+) -> Result<ScanPollStatus, ApiError> {
+    scanner_state.poll(&session_id)
+}
+
+/// Beendet eine laufende Handy-Sitzung und schließt den lokalen Server sofort.
+#[tauri::command]
+pub fn cancel_phone_scan(
+    scanner_state: State<'_, ScannerState>,
+    session_id: String,
+) -> Result<(), ApiError> {
+    scanner_state.cancel(&session_id)
+}
+
+/// Alternative zum Handy-QR: Lässt eine Bild- oder PDF-Datei vom PC wählen und
+/// liest sie über Mistral EU OCR aus. `None`, wenn der Datei-Dialog abgebrochen wurde.
+#[tauri::command]
+pub async fn scan_registration_file(
+    app: tauri::AppHandle,
+    vault: State<'_, Vault>,
+) -> Result<Option<ExtractedRegistration>, ApiError> {
+    let key = require_mistral_key(&vault)?;
+    let picked = app
+        .dialog()
+        .file()
+        .add_filter("Fahrzeugschein (Bild oder PDF)", &["jpg", "jpeg", "png", "pdf"])
+        .blocking_pick_file();
+    let Some(file_path) = picked else {
+        return Ok(None);
+    };
+    let path = file_path
+        .into_path()
+        .map_err(|_| ApiError::scanner("Ungültige Datei"))?;
+    let bytes = std::fs::read(&path)
+        .map_err(|_| ApiError::scanner("Die ausgewählte Datei konnte nicht gelesen werden."))?;
+    let mime = scanner::validate_file_bytes(&bytes)?;
+    let api = ReqwestMistralApi::eu()?;
+    let extracted = api.extract_registration(&key, &bytes, mime).await?;
+    drop(bytes);
+    Ok(Some(extracted))
 }
 
 #[cfg(test)]

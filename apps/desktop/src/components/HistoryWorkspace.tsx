@@ -78,6 +78,7 @@ export function HistoryWorkspace({
             entry.vehicleName,
             entry.licensePlate,
             entry.note,
+            entry.invoiceNumber,
             String(entry.amountCents),
             entry.paidAt,
           ],
@@ -197,7 +198,9 @@ export function HistoryWorkspace({
                         <td>{entry.vehicleName || "–"}</td>
                         <td>{entry.licensePlate || "–"}</td>
                         <td className="history-money">{formatCents(entry.amountCents)}</td>
-                        <td>{entry.note || "–"}</td>
+                        <td>
+                          {[entry.invoiceNumber, entry.note].filter(Boolean).join(" · ") || "–"}
+                        </td>
                         <td>{formatDate(entry.paidAt)}</td>
                       </tr>
                     ))

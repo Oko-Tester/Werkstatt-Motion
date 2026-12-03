@@ -1,10 +1,33 @@
-import { createContext, useContext } from "react";
+import { createContext, useContext, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import type { Area } from "../areas";
 
-const AreasContext = createContext<readonly Area[] | null>(null);
+interface AreaNavigation {
+  activeAreaId: string;
+  /** Wechselt in einen Bereich. Unbekannte Kennungen bleiben ohne Wirkung. */
+  openArea: (id: string) => void;
+  /** Wechselt in die Einstellungen und wählt dort einen Eintrag (Kennung des Bereichs). */
+  openSettings: (entryId: string) => void;
+  /** Eintrag, den die Einstellungen als Nächstes zeigen sollen. */
+  settingsEntry: string | null;
+  /** Die Einstellungen melden, dass sie den gewünschten Eintrag zeigen. */
+  clearSettingsEntry: () => void;
+}
 
-/** Reicht die Bereichsliste an die Seiten weiter, z. B. an die Einstellungen. */
+interface AreasContextValue extends AreaNavigation {
+  areas: readonly Area[];
+}
+
+const AreasContext = createContext<AreasContextValue | null>(null);
+
+/** Kennung des Bereichs „Einstellungen“ in der Bereichsliste. */
+const SETTINGS_AREA_ID = "settings";
+
+/**
+ * Reicht die Bereichsliste an die Seiten weiter und merkt sich, welcher Bereich
+ * gerade offen ist. So kann eine Seite in einen anderen Bereich führen – etwa von
+ * einem Fahrzeug zu dessen Rechnung.
+ */
 export function AreasProvider({
   areas,
   children,
@@ -12,13 +35,44 @@ export function AreasProvider({
   areas: readonly Area[];
   children: ReactNode;
 }) {
-  return <AreasContext.Provider value={areas}>{children}</AreasContext.Provider>;
+  const [activeAreaId, setActiveAreaId] = useState(areas[0].id);
+  const [settingsEntry, setSettingsEntry] = useState<string | null>(null);
+
+  const value = useMemo<AreasContextValue>(() => {
+    function openArea(id: string) {
+      if (areas.some((area) => area.id === id)) setActiveAreaId(id);
+    }
+    return {
+      areas,
+      activeAreaId,
+      openArea,
+      openSettings(entryId) {
+        setSettingsEntry(entryId);
+        openArea(SETTINGS_AREA_ID);
+      },
+      settingsEntry,
+      clearSettingsEntry() {
+        setSettingsEntry(null);
+      },
+    };
+  }, [areas, activeAreaId, settingsEntry]);
+
+  return <AreasContext.Provider value={value}>{children}</AreasContext.Provider>;
+}
+
+function useAreasContext(): AreasContextValue {
+  const context = useContext(AreasContext);
+  if (context === null) {
+    throw new Error("useAreas braucht einen AreasProvider");
+  }
+  return context;
 }
 
 export function useAreas(): readonly Area[] {
-  const areas = useContext(AreasContext);
-  if (areas === null) {
-    throw new Error("useAreas braucht einen AreasProvider");
-  }
-  return areas;
+  return useAreasContext().areas;
+}
+
+/** Der offene Bereich und der Wechsel in einen anderen. */
+export function useAreaNavigation(): AreaNavigation {
+  return useAreasContext();
 }

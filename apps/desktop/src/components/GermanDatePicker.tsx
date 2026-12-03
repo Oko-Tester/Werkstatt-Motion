@@ -8,6 +8,13 @@ interface GermanDatePickerProps {
   onChange: (value: string) => void;
   /** Wie viele Termine an einem Tag (`YYYY-MM-DD`) schon liegen; steht klein am Tag. */
   countAppointments?: (dateKey: string) => number;
+  /** Beschriftung des Feldes; Standard ist „Datum“. */
+  label?: string;
+  /**
+   * Für Pflichtfelder: Bleibt beim Verlassen kein gültiges Datum im Feld, steht dort
+   * wieder das zuletzt gültige.
+   */
+  restoreOnBlur?: boolean;
 }
 
 const ISO_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -81,6 +88,8 @@ export function GermanDatePicker({
   autoFocus = false,
   onChange,
   countAppointments,
+  label = "Datum",
+  restoreOnBlur = false,
 }: GermanDatePickerProps) {
   const initialDate = dateFromIso(value) ?? new Date();
   const [text, setText] = useState(() => formatGermanDate(value));
@@ -127,6 +136,7 @@ export function GermanDatePicker({
   function normalizeText() {
     const parsed = parseGermanDate(text);
     if (parsed !== null) setText(formatGermanDate(parsed));
+    else if (restoreOnBlur) setText(formatGermanDate(value));
   }
 
   function toggleCalendar() {
@@ -211,7 +221,7 @@ export function GermanDatePicker({
 
   return (
     <div ref={rootRef} className="appointment-date-field" onKeyDown={handleRootKeyDown}>
-      <label htmlFor={inputId}>Datum</label>
+      <label htmlFor={inputId}>{label}</label>
       <div
         ref={controlRef}
         className={`appointment-date-control${invalid ? " is-invalid" : ""}`}

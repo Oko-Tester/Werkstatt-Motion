@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ComponentType, ReactNode } from "react";
-import { useAreas } from "../state/AreasProvider";
+import { useAreaNavigation, useAreas } from "../state/AreasProvider";
 import { HeaderStart } from "../state/headerSlots";
 import { BackupSettings } from "./BackupSettings";
+import { ScannerSettings } from "./ScannerSettings";
 
 interface SettingsEntry {
   id: string;
@@ -13,6 +14,31 @@ interface SettingsEntry {
 
 /** Einstellungen, die zur ganzen App gehören statt zu einem Bereich. */
 const GENERAL_ENTRIES: readonly SettingsEntry[] = [
+  {
+    id: "scanner",
+    label: "Fahrzeugschein-Scanner",
+    icon: (
+      <svg
+        aria-hidden="true"
+        width="24"
+        height="24"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="M3 7V5a2 2 0 0 1 2-2h2" />
+        <path d="M17 3h2a2 2 0 0 1 2 2v2" />
+        <path d="M21 17v2a2 2 0 0 1-2 2h-2" />
+        <path d="M7 21H5a2 2 0 0 1-2-2v-2" />
+        <rect width="10" height="8" x="7" y="8" rx="1" />
+        <path d="M7 12h10" />
+      </svg>
+    ),
+    Settings: ScannerSettings,
+  },
   {
     id: "backup",
     label: "Datensicherung",
@@ -48,7 +74,14 @@ const GENERAL_ENTRIES: readonly SettingsEntry[] = [
 export function SettingsPage() {
   const areaEntries: SettingsEntry[] = useAreas().filter((area) => area.Page !== SettingsPage);
   const entries = [...areaEntries, ...GENERAL_ENTRIES];
-  const [selectedId, setSelectedId] = useState(entries[0]?.id);
+  // Eine andere Seite kann gezielt hierher führen, z. B. „Betriebsangaben eintragen“.
+  const { settingsEntry, clearSettingsEntry } = useAreaNavigation();
+  const [selectedId, setSelectedId] = useState(settingsEntry ?? entries[0]?.id);
+  useEffect(() => {
+    if (settingsEntry === null) return;
+    setSelectedId(settingsEntry);
+    clearSettingsEntry();
+  }, [settingsEntry, clearSettingsEntry]);
   const selected = entries.find((entry) => entry.id === selectedId) ?? entries[0];
   const SelectedSettings = selected?.Settings;
 

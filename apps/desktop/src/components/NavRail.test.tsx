@@ -135,20 +135,20 @@ describe("Bereichswechsel in der App", () => {
     const areas: readonly Area[] = [
       ...AREAS,
       {
-        id: "customers",
-        label: "Kunden",
-        icon: <span aria-hidden="true">K</span>,
-        Page: () => <p>Kundenseite</p>,
+        id: "parts",
+        label: "Teilelager",
+        icon: <span aria-hidden="true">T</span>,
+        Page: () => <p>Teileseite</p>,
       },
     ];
     render(<App areas={areas} />);
     await screen.findByDisplayValue("Müller, Anna");
     const nav = screen.getByRole("navigation", { name: "Bereiche" });
 
-    await user.click(within(nav).getByRole("button", { name: "Kunden" }));
-    expect(screen.getByText("Kundenseite")).toBeInTheDocument();
+    await user.click(within(nav).getByRole("button", { name: "Teilelager" }));
+    expect(screen.getByText("Teileseite")).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Fahrzeuge" })).not.toBeInTheDocument();
-    expect(within(nav).getByRole("button", { name: "Kunden" })).toHaveAttribute(
+    expect(within(nav).getByRole("button", { name: "Teilelager" })).toHaveAttribute(
       "aria-current",
       "page",
     );

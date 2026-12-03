@@ -147,8 +147,12 @@ export function usePayments({ feedback, drafts }: PaymentsDeps) {
   }
 
   function selectPaymentVehicle(id: string, suggestion: CustomerSuggestion) {
+    const vehicleId =
+      suggestion.id.startsWith("kunde:") || suggestion.id.startsWith("kfz:")
+        ? null
+        : suggestion.id;
     const patch = {
-      vehicleId: suggestion.id,
+      vehicleId,
       customerName: suggestion.customerName,
       vehicleName: suggestion.vehicleName ?? "",
       licensePlate: suggestion.licensePlate ?? "",
@@ -158,7 +162,7 @@ export function usePayments({ feedback, drafts }: PaymentsDeps) {
       return;
     }
     void savePaymentPatch(id, {
-      vehicleId: suggestion.id,
+      vehicleId,
       customerName: suggestion.customerName,
     });
   }
@@ -244,9 +248,19 @@ export function usePayments({ feedback, drafts }: PaymentsDeps) {
     }
   }
 
+  /** Lädt die offenen Zahlungen neu, z. B. nachdem eine Rechnung gestellt wurde. */
+  async function refreshPayments() {
+    try {
+      setPayments(await api.listOpenPayments());
+    } catch (err) {
+      showNotice(toApiError(err).message);
+    }
+  }
+
   return {
     list: payments,
     drafts: paymentDrafts,
+    refresh: refreshPayments,
     collapsed: paymentsCollapsed,
     height: paymentsPanelHeight,
     toggleCollapsed: togglePaymentsCollapsed,

@@ -30,3 +30,23 @@ tempfile = "3"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 tokio = { version = "1", features = ["net", "io-util", "time", "sync"] }
+# Rechnungen: Das PDF entsteht vollständig in Rust, ohne Drucker und ohne Internet.
+# Schrift lesen und auf die benutzten Zeichen kürzen, Datenströme packen, das Logo
+# lesen und den Überweisungs-Code (GiroCode) zeichnen.
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
+subsetter = { version = "0.2", default-features = false }
+ttf-noto-sans = { version = "0.1", default-features = false, features = ["regular", "bold"] }
+flate2 = "1"
+png = "0.18"
+qrcodegen = "1.8"
+
+# Rechnung im PDF-Programm öffnen: der Shell-Aufruf von Windows mit UTF-16-Pfad. Die
+# Bibliothek ist über Tauri ohnehin im Bestand; hier kommen nur die Bindungen dazu.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_System_Com",
+  "Win32_System_Registry",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }

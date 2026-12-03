@@ -28,6 +28,10 @@ interface PaymentsPanelProps {
   onSelectVehicle: (id: string, suggestion: CustomerSuggestion) => void;
   onCommitAmount: (id: string, raw: string) => void;
   onMarkPaid: (id: string) => void;
+  /** Macht aus einem offenen Betrag eine Rechnung; ohne Angabe fehlt der Knopf. */
+  onInvoice?: (id: string) => void;
+  /** Öffnet die Rechnung, zu der ein Betrag gehört. */
+  onOpenInvoice?: (invoiceId: string) => void;
   onDraftRowLeave: (draftId: string) => void;
 }
 
@@ -44,6 +48,9 @@ interface PaymentRowData {
   amountCents: number | null;
   note: string;
   isDraft: boolean;
+  /** Gestellte Rechnung, zu der der Betrag gehört. */
+  invoiceId: string | null;
+  invoiceNumber: string | null;
 }
 
 export function PaymentsPanel({
@@ -62,6 +69,8 @@ export function PaymentsPanel({
   onSelectVehicle,
   onCommitAmount,
   onMarkPaid,
+  onInvoice,
+  onOpenInvoice,
   onDraftRowLeave,
 }: PaymentsPanelProps) {
   const resizeStartRef = useRef<{ y: number; height: number } | null>(null);
@@ -138,6 +147,8 @@ export function PaymentsPanel({
       amountCents: draft.amountCents,
       note: draft.note,
       isDraft: true,
+      invoiceId: null,
+      invoiceNumber: null,
     })),
     ...payments.map((payment) => ({
       id: payment.id,
@@ -148,6 +159,8 @@ export function PaymentsPanel({
       amountCents: payment.amountCents as number | null,
       note: payment.note,
       isDraft: false,
+      invoiceId: payment.invoiceId,
+      invoiceNumber: payment.invoiceNumber,
     })),
   ];
 
@@ -217,36 +230,54 @@ export function PaymentsPanel({
         <ul className="payments-list">
           {rows.map((row) => {
             const rowName = row.customerName || "Neue Zahlung";
+            // Gehört der Betrag zu einer gestellten Rechnung, kommen Kunde und Betrag
+            // von dort und stehen hier nur noch zum Lesen.
+            const invoiceId = row.invoiceId;
+            const invoiceNumber = row.invoiceNumber;
+            const fromInvoice = invoiceId !== null && invoiceNumber !== null;
+            // Eine Rechnung kennt ihr Fahrzeug auch dann, wenn sie nicht aus der
+            // Fahrzeugliste entstanden ist.
+            const vehicleText = [row.vehicleName, row.licensePlate].filter(Boolean).join(" · ");
+            const vehicleLine = row.vehicleId
+              ? vehicleText || "Fahrzeug verknüpft"
+              : fromInvoice && vehicleText !== ""
+                ? vehicleText
+                : "Kein Fahrzeug verknüpft";
             return (
               <li
                 key={row.id}
-                className="payment-row"
+                className={fromInvoice ? "payment-row is-invoice" : "payment-row"}
                 onBlur={(event) => handleRowBlur(event, row)}
               >
                 <div className="payment-customer-cell">
-                  <CustomerAutocomplete
-                    value={row.customerName}
-                    label={`Kunde (${rowName})`}
-                    suggestions={suggestions}
-                    placeholder="Kunde"
-                    autoFocus={row.id === autoFocusId}
-                    error={fieldErrors[row.id]?.customerName}
-                    onCommit={(value) => onCommitText(row.id, "customerName", value)}
-                    onSelect={(suggestion) => onSelectVehicle(row.id, suggestion)}
-                  />
-                  <span className="payment-vehicle-link">
-                    {row.vehicleId
-                      ? [row.vehicleName, row.licensePlate].filter(Boolean).join(" · ") ||
-                        "Fahrzeug verknüpft"
-                      : "Kein Fahrzeug verknüpft"}
-                  </span>
+                  {fromInvoice ? (
+                    <span className="payment-fixed">{row.customerName}</span>
+                  ) : (
+                    <CustomerAutocomplete
+                      value={row.customerName}
+                      label={`Kunde (${rowName})`}
+                      suggestions={suggestions}
+                      placeholder="Kunde"
+                      autoFocus={row.id === autoFocusId}
+                      error={fieldErrors[row.id]?.customerName}
+                      onCommit={(value) => onCommitText(row.id, "customerName", value)}
+                      onSelect={(suggestion) => onSelectVehicle(row.id, suggestion)}
+                    />
+                  )}
+                  <span className="payment-vehicle-link">{vehicleLine}</span>
                 </div>
-                <InlineMoneyField
-                  cents={row.amountCents}
-                  label={`Betrag (${rowName})`}
-                  error={fieldErrors[row.id]?.amountCents}
-                  onCommit={(raw) => onCommitAmount(row.id, raw)}
-                />
+                {fromInvoice ? (
+                  <span className="payment-fixed is-money">
+                    {row.amountCents === null ? "" : formatCents(row.amountCents)}
+                  </span>
+                ) : (
+                  <InlineMoneyField
+                    cents={row.amountCents}
+                    label={`Betrag (${rowName})`}
+                    error={fieldErrors[row.id]?.amountCents}
+                    onCommit={(raw) => onCommitAmount(row.id, raw)}
+                  />
+                )}
                 <InlineTextField
                   value={row.note}
                   label={`Notiz (${rowName})`}
@@ -257,14 +288,39 @@ export function PaymentsPanel({
                 {row.isDraft ? (
                   <span className="payment-draft-hint">Noch nicht gespeichert</span>
                 ) : (
-                  <button
-                    type="button"
-                    className="btn btn-success-outline"
-                    aria-label={`Zahlung von ${rowName} als bezahlt markieren`}
-                    onClick={() => onMarkPaid(row.id)}
-                  >
-                    ✓ Bezahlt
-                  </button>
+                  <span className="payment-actions">
+                    {fromInvoice ? (
+                      <button
+                        type="button"
+                        className="payment-invoice-chip"
+                        aria-label={`Rechnung ${invoiceNumber} öffnen`}
+                        title="Rechnung öffnen"
+                        onClick={() => onOpenInvoice?.(invoiceId)}
+                      >
+                        {invoiceNumber}
+                      </button>
+                    ) : (
+                      onInvoice !== undefined && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          aria-label={`Rechnung für ${rowName} schreiben`}
+                          title="Aus diesem Betrag eine Rechnung machen"
+                          onClick={() => onInvoice(row.id)}
+                        >
+                          Rechnung
+                        </button>
+                      )
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-success-outline"
+                      aria-label={`Zahlung von ${rowName} als bezahlt markieren`}
+                      onClick={() => onMarkPaid(row.id)}
+                    >
+                      ✓ Bezahlt
+                    </button>
+                  </span>
                 )}
               </li>
             );

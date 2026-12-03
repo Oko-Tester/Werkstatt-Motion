@@ -10,7 +10,7 @@ use crate::models::{
 /// Versionierte Migrationen. Der Index + 1 entspricht der Zielversion in
 /// PRAGMA user_version. Bestehende Einträge dürfen nie verändert werden –
 /// Schemaänderungen bekommen einen neuen Eintrag am Ende.
-const MIGRATIONS: &[&str] = &[
+pub(crate) const MIGRATIONS: &[&str] = &[
     // Version 1: Grundschema für Fahrzeuge und offene Zahlungen.
     "CREATE TABLE vehicles (
         id            TEXT PRIMARY KEY,
@@ -144,7 +144,207 @@ const MIGRATIONS: &[&str] = &[
     // Version 11: Optionaler, lokaler Werkstatttermin. Die Uhrzeit darf fehlen;
     // gültig sind YYYY-MM-DD und YYYY-MM-DDTHH:mm.
     "ALTER TABLE vehicles ADD COLUMN appointment_at TEXT;",
+    // Version 12: Rechnungen. Ein Entwurf ist frei änderbar und hat keine Nummer.
+    // Eine gestellte Rechnung trägt Nummer, Inhalt und die Angaben des Betriebs von
+    // damals; die Trigger verhindern, dass sie je geändert oder gelöscht wird. Ein
+    // Storno ist deshalb eine eigene Zeile, die auf die Rechnung zeigt. Ob eine
+    // Rechnung bezahlt ist, steht an der verknüpften Zahlung.
+    "CREATE TABLE invoices (
+        id                 TEXT PRIMARY KEY,
+        status             TEXT NOT NULL CHECK (status IN ('draft', 'issued')),
+        kind               TEXT NOT NULL CHECK (kind IN ('invoice', 'cancellation')),
+        number             TEXT UNIQUE,
+        number_series      TEXT,
+        number_counter     INTEGER,
+        vehicle_id         TEXT REFERENCES vehicles(id),
+        cancels_invoice_id TEXT REFERENCES invoices(id),
+        customer_name      TEXT NOT NULL DEFAULT '',
+        vehicle_name       TEXT NOT NULL DEFAULT '',
+        license_plate      TEXT NOT NULL DEFAULT '',
+        invoice_date       TEXT NOT NULL,
+        due_date           TEXT,
+        net_cents          INTEGER NOT NULL DEFAULT 0,
+        tax_cents          INTEGER NOT NULL DEFAULT 0,
+        gross_cents        INTEGER NOT NULL DEFAULT 0,
+        doc                TEXT NOT NULL,
+        issuer             TEXT,
+        logo_sha256        TEXT,
+        created_at         TEXT NOT NULL,
+        updated_at         TEXT NOT NULL,
+        issued_at          TEXT,
+        discarded_at       TEXT,
+        CHECK ((status = 'draft') = (number IS NULL)),
+        CHECK (status = 'issued' OR kind = 'invoice')
+    );
+    CREATE INDEX idx_invoices_status ON invoices (status, discarded_at, updated_at);
+    CREATE INDEX idx_invoices_vehicle ON invoices (vehicle_id);
+    CREATE UNIQUE INDEX idx_invoices_cancels
+        ON invoices (cancels_invoice_id) WHERE cancels_invoice_id IS NOT NULL;
+    CREATE TRIGGER invoices_issued_are_immutable
+        BEFORE UPDATE ON invoices WHEN OLD.status = 'issued'
+        BEGIN SELECT RAISE(ABORT, 'Gestellte Rechnungen sind unveraenderlich'); END;
+    CREATE TRIGGER invoices_issued_stay
+        BEFORE DELETE ON invoices WHEN OLD.status = 'issued'
+        BEGIN SELECT RAISE(ABORT, 'Gestellte Rechnungen bleiben erhalten'); END;
+    CREATE TABLE invoice_assets (
+        sha256     TEXT PRIMARY KEY,
+        mime       TEXT NOT NULL,
+        data       BLOB NOT NULL,
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE invoice_settings (
+        id          INTEGER PRIMARY KEY CHECK (id = 1),
+        data        TEXT NOT NULL,
+        logo_sha256 TEXT,
+        updated_at  TEXT NOT NULL
+    );
+    CREATE TABLE invoice_counters (
+        series     TEXT PRIMARY KEY,
+        last_value INTEGER NOT NULL
+    );
+    CREATE TABLE invoice_catalog (
+        key              TEXT PRIMARY KEY,
+        description      TEXT NOT NULL,
+        unit             TEXT NOT NULL,
+        unit_price_cents INTEGER NOT NULL,
+        tax_rate_bp      INTEGER NOT NULL,
+        use_count        INTEGER NOT NULL,
+        last_used_at     TEXT NOT NULL
+    );
+    ALTER TABLE payments ADD COLUMN invoice_id TEXT REFERENCES invoices(id);
+    CREATE UNIQUE INDEX idx_payments_invoice
+        ON payments (invoice_id) WHERE invoice_id IS NOT NULL AND archived_at IS NULL;",
+    // Version 13: Kundenverzeichnis mit Stammdaten und einmaliger Bestandsübernahme
+    // aus vorhandenen Rechnungen, Fahrzeugen und der Historie.
+    "CREATE TABLE customers (
+        id          TEXT PRIMARY KEY,
+        name        TEXT NOT NULL,
+        extra       TEXT NOT NULL DEFAULT '',
+        street      TEXT NOT NULL DEFAULT '',
+        zip         TEXT NOT NULL DEFAULT '',
+        city        TEXT NOT NULL DEFAULT '',
+        phone       TEXT NOT NULL DEFAULT '',
+        email       TEXT NOT NULL DEFAULT '',
+        note        TEXT NOT NULL DEFAULT '',
+        created_at  TEXT NOT NULL,
+        updated_at  TEXT NOT NULL,
+        archived_at TEXT
+    );
+    CREATE INDEX idx_customers_active ON customers (archived_at, name COLLATE NOCASE);
+    INSERT INTO customers (id, name, extra, street, zip, city, phone, email, note, created_at, updated_at)
+    SELECT lower(hex(randomblob(16))),
+           name, extra, street, zip, city, '', '', '',
+           strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+           strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+    FROM (
+        SELECT name, extra, street, zip, city,
+               ROW_NUMBER() OVER (PARTITION BY lower(name) ORDER BY priority ASC, ts DESC) AS rn
+        FROM (
+            SELECT trim(customer_name) AS name,
+                   COALESCE(trim(json_extract(doc, '$.recipient.extra')), '') AS extra,
+                   COALESCE(trim(json_extract(doc, '$.recipient.street')), '') AS street,
+                   COALESCE(trim(json_extract(doc, '$.recipient.zip')), '') AS zip,
+                   COALESCE(trim(json_extract(doc, '$.recipient.city')), '') AS city,
+                   CASE
+                       WHEN COALESCE(trim(json_extract(doc, '$.recipient.street')), '') <> ''
+                         OR COALESCE(trim(json_extract(doc, '$.recipient.city')), '') <> ''
+                       THEN 1 ELSE 2
+                   END AS priority,
+                   COALESCE(issued_at, updated_at) AS ts
+            FROM invoices
+            WHERE discarded_at IS NULL AND kind = 'invoice' AND trim(customer_name) <> ''
+            UNION ALL
+            SELECT trim(customer_name) AS name, '', '', '', '', 3 AS priority,
+                   COALESCE(updated_at, created_at) AS ts
+            FROM vehicles
+            WHERE trim(customer_name) <> ''
+            UNION ALL
+            SELECT trim(customer_name) AS name, '', '', '', '', 4 AS priority,
+                   completed_at AS ts
+            FROM vehicle_history
+            WHERE trim(customer_name) <> ''
+        )
+    )
+    WHERE rn = 1;",
+    // Version 14: Stammfahrzeuge je Kunde (Fuhrpark / mehrere Fahrzeuge pro Kunde)
+    // samt einmaliger Übernahme aus vorhandenen Rechnungen, Fahrzeugen und Historie.
+    "CREATE TABLE customer_vehicles (
+        id                 TEXT PRIMARY KEY,
+        customer_id        TEXT NOT NULL REFERENCES customers(id),
+        vehicle_name       TEXT NOT NULL DEFAULT '',
+        license_plate      TEXT NOT NULL DEFAULT '',
+        vin                TEXT NOT NULL DEFAULT '',
+        first_registration TEXT NOT NULL DEFAULT '',
+        note               TEXT NOT NULL DEFAULT '',
+        created_at         TEXT NOT NULL,
+        updated_at         TEXT NOT NULL,
+        archived_at        TEXT
+    );
+    CREATE INDEX idx_customer_vehicles_customer
+        ON customer_vehicles (customer_id, archived_at, updated_at DESC);
+    INSERT INTO customer_vehicles (
+        id, customer_id, vehicle_name, license_plate, vin, first_registration, note, created_at, updated_at
+    )
+    SELECT lower(hex(randomblob(16))),
+           customer_id, vehicle_name, license_plate, vin, first_registration, '',
+           strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+           strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+    FROM (
+        SELECT customer_id, vehicle_name, license_plate, vin, first_registration,
+               ROW_NUMBER() OVER (
+                   PARTITION BY customer_id,
+                                CASE WHEN license_plate <> '' THEN 'p:' || lower(license_plate)
+                                     ELSE 'n:' || lower(vehicle_name) END
+                   ORDER BY priority ASC, ts DESC
+               ) AS rn
+        FROM (
+            SELECT c.id AS customer_id,
+                   COALESCE(trim(json_extract(i.doc, '$.vehicle.name')), trim(i.vehicle_name), '') AS vehicle_name,
+                   upper(COALESCE(trim(json_extract(i.doc, '$.vehicle.licensePlate')), trim(i.license_plate), '')) AS license_plate,
+                   upper(COALESCE(trim(json_extract(i.doc, '$.vehicle.vin')), '')) AS vin,
+                   COALESCE(trim(json_extract(i.doc, '$.vehicle.firstRegistration')), '') AS first_registration,
+                   1 AS priority,
+                   COALESCE(i.issued_at, i.updated_at) AS ts
+            FROM invoices i
+            JOIN customers c ON lower(trim(c.name)) = lower(trim(i.customer_name)) AND c.archived_at IS NULL
+            WHERE i.discarded_at IS NULL
+              AND (trim(i.vehicle_name) <> '' OR trim(i.license_plate) <> ''
+                   OR COALESCE(trim(json_extract(i.doc, '$.vehicle.name')), '') <> ''
+                   OR COALESCE(trim(json_extract(i.doc, '$.vehicle.licensePlate')), '') <> '')
+            UNION ALL
+            SELECT c.id AS customer_id,
+                   trim(v.vehicle_name) AS vehicle_name,
+                   upper(trim(v.license_plate)) AS license_plate,
+                   '' AS vin,
+                   '' AS first_registration,
+                   2 AS priority,
+                   COALESCE(v.updated_at, v.created_at) AS ts
+            FROM vehicles v
+            JOIN customers c ON lower(trim(c.name)) = lower(trim(v.customer_name)) AND c.archived_at IS NULL
+            WHERE trim(v.vehicle_name) <> '' OR trim(v.license_plate) <> ''
+            UNION ALL
+            SELECT c.id AS customer_id,
+                   trim(h.vehicle_name) AS vehicle_name,
+                   upper(trim(h.license_plate)) AS license_plate,
+                   '' AS vin,
+                   '' AS first_registration,
+                   3 AS priority,
+                   h.completed_at AS ts
+            FROM vehicle_history h
+            JOIN customers c ON lower(trim(c.name)) = lower(trim(h.customer_name)) AND c.archived_at IS NULL
+            WHERE trim(h.vehicle_name) <> '' OR trim(h.license_plate) <> ''
+        )
+    )
+    WHERE rn = 1;",
+    // Version 15: Zusammengeführte Kunden merken (merged_into_id), damit gestellte
+    // Rechnungen unveränderlich bleiben und trotzdem in der Ziel-Kundenakte erscheinen.
+    "ALTER TABLE customers ADD COLUMN merged_into_id TEXT REFERENCES customers(id);
+    CREATE INDEX idx_customers_merged_into
+        ON customers (merged_into_id) WHERE merged_into_id IS NOT NULL;",
 ];
+
+pub const NEWER_SCHEMA_ERROR: &str =
+    "Die Datenbank stammt aus einer neueren App-Version und kann nicht geöffnet werden";
 
 /// Öffnet (oder erzeugt) die Datenbankdatei, setzt die Pragmas und führt die
 /// Migrationen aus. Liefert bei jedem Scheitern eine verständliche Meldung –
@@ -155,8 +355,12 @@ pub fn open(path: &std::path::Path) -> Result<Connection, ApiError> {
     conn.pragma_update(None, "journal_mode", "WAL")
         .and_then(|()| conn.pragma_update(None, "foreign_keys", "ON"))
         .map_err(|_| ApiError::database("Die Datenbank konnte nicht geöffnet werden"))?;
-    migrate(&mut conn).map_err(|_| {
-        ApiError::database("Die Datenbank konnte nicht auf den neuesten Stand gebracht werden")
+    migrate(&mut conn).map_err(|err| {
+        if err.message == NEWER_SCHEMA_ERROR {
+            err
+        } else {
+            ApiError::database("Die Datenbank konnte nicht auf den neuesten Stand gebracht werden")
+        }
     })?;
     Ok(conn)
 }
@@ -166,9 +370,17 @@ pub fn open(path: &std::path::Path) -> Result<Connection, ApiError> {
 pub fn migrate(conn: &mut Connection) -> Result<(), ApiError> {
     let tx = conn.transaction()?;
     let mut version: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if version < 0 || version > MIGRATIONS.len() as i64 {
+        return Err(ApiError::database(NEWER_SCHEMA_ERROR));
+    }
     while (version as usize) < MIGRATIONS.len() {
         tx.execute_batch(MIGRATIONS[version as usize])?;
         version += 1;
+        if version == 13 {
+            crate::customers::normalize_migrated_customers(&tx)?;
+        } else if version == 14 {
+            crate::customers::backfill_and_normalize_migrated_vehicles(&tx)?;
+        }
     }
     tx.pragma_update(None, "user_version", version)?;
     tx.commit()?;
@@ -329,8 +541,14 @@ fn payment_from_row(row: &Row<'_>) -> rusqlite::Result<Payment> {
         updated_at: row.get("updated_at")?,
         paid_at: row.get("paid_at")?,
         archived_at: row.get("archived_at")?,
+        invoice_id: row.get("invoice_id")?,
+        invoice_number: row.get("invoice_number")?,
     })
 }
+
+/// Zahlungen samt der Nummer ihrer Rechnung, falls sie zu einer gehören.
+const PAYMENT_SELECT: &str = "SELECT p.*, i.number AS invoice_number
+     FROM payments p LEFT JOIN invoices i ON i.id = p.invoice_id";
 
 fn vehicle_history_from_row(row: &Row<'_>) -> rusqlite::Result<VehicleHistory> {
     Ok(VehicleHistory {
@@ -421,6 +639,15 @@ pub fn create_vehicle(conn: &Connection, input: NewVehicle) -> Result<Vehicle, A
     if input.is_done {
         insert_vehicle_history_snapshot(&tx, &id, &timestamp)?;
     }
+    crate::customers::ensure_customer_with_vehicle(
+        &tx,
+        &customer_name,
+        &crate::invoice::model::VehicleInfo {
+            name: vehicle_name.clone(),
+            license_plate: license_plate.clone(),
+            ..crate::invoice::model::VehicleInfo::default()
+        },
+    )?;
     tx.commit()?;
     get_vehicle(conn, &id)
 }
@@ -432,6 +659,12 @@ pub fn update_vehicle(
     patch: VehiclePatch,
 ) -> Result<Vehicle, ApiError> {
     let current = get_vehicle(conn, id)?;
+    let previous_customer_name = current.customer_name.clone();
+    let previous_vehicle_name = current.vehicle_name.clone();
+    let previous_license_plate = current.license_plate.clone();
+    let sync_customer = patch.customer_name.is_some()
+        || patch.vehicle_name.is_some()
+        || patch.license_plate.is_some();
     let customer_name = patch
         .customer_name
         .map(|value| value.trim().to_string())
@@ -450,8 +683,9 @@ pub fn update_vehicle(
         .unwrap_or(current.note);
     validate_vehicle_text(&customer_name, &vehicle_name, &license_plate)?;
 
-    let timestamp = now(conn)?;
-    conn.execute(
+    let tx = conn.unchecked_transaction()?;
+    let timestamp = now(&tx)?;
+    tx.execute(
         "UPDATE vehicles
          SET customer_name = ?2, vehicle_name = ?3, license_plate = ?4, note = ?5, updated_at = ?6
          WHERE id = ?1",
@@ -464,6 +698,22 @@ pub fn update_vehicle(
             timestamp
         ],
     )?;
+    if sync_customer {
+        crate::customers::sync_customer_on_vehicle_update(
+            &tx,
+            id,
+            &previous_customer_name,
+            &previous_vehicle_name,
+            &previous_license_plate,
+            &customer_name,
+            &crate::invoice::model::VehicleInfo {
+                name: vehicle_name.clone(),
+                license_plate: license_plate.clone(),
+                ..crate::invoice::model::VehicleInfo::default()
+            },
+        )?;
+    }
+    tx.commit()?;
     get_vehicle(conn, id)
 }
 
@@ -696,8 +946,12 @@ pub fn list_customer_suggestions(conn: &Connection) -> Result<Vec<CustomerSugges
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
 
+    let merged_aliases = crate::customers::merged_alias_keys(conn)?;
     let mut merged = std::collections::HashMap::<String, CustomerSuggestion>::new();
     for candidate in candidates {
+        if merged_aliases.contains(&candidate.customer_name.trim().to_lowercase()) {
+            continue;
+        }
         // Aktive Zeile und Historie desselben Fahrzeugs zusammenführen.
         // Verschiedene Fahrzeuge desselben Kunden bleiben auswählbar.
         let key = candidate.id.clone();
@@ -712,7 +966,78 @@ pub fn list_customer_suggestions(conn: &Connection) -> Result<Vec<CustomerSugges
             merged.insert(key, candidate);
         }
     }
+    let mut seen_customers = std::collections::HashSet::<String>::new();
+    let mut seen_customer_vehicles = std::collections::HashSet::<(String, String, String)>::new();
+    for entry in merged.values() {
+        let cname = entry.customer_name.to_lowercase();
+        seen_customers.insert(cname.clone());
+        seen_customer_vehicles.insert((
+            cname,
+            entry
+                .license_plate
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .to_lowercase(),
+            entry
+                .vehicle_name
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .to_lowercase(),
+        ));
+    }
     let mut suggestions: Vec<_> = merged.into_values().collect();
+    // Stammfahrzeuge aus dem Kundenverzeichnis ergänzen, sofern nicht schon als Auftrag vorhanden.
+    for (vehicle, customer_name) in crate::customers::list_all_active_vehicles_with_customer(conn)? {
+        let trimmed = customer_name.trim().to_string();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let cname = trimmed.to_lowercase();
+        seen_customers.insert(cname.clone());
+        let key = (
+            cname,
+            vehicle.license_plate.trim().to_lowercase(),
+            vehicle.vehicle_name.trim().to_lowercase(),
+        );
+        if seen_customer_vehicles.insert(key) {
+            suggestions.push(CustomerSuggestion {
+                id: format!("kfz:{}", vehicle.id),
+                customer_name: trimmed,
+                vehicle_name: (!vehicle.vehicle_name.is_empty()).then_some(vehicle.vehicle_name),
+                license_plate: (!vehicle.license_plate.is_empty()).then_some(vehicle.license_plate),
+                last_used_at: vehicle.updated_at,
+            });
+        }
+    }
+    // Kunden aus dem Kundenverzeichnis ergänzen, die noch kein Fahrzeug haben.
+    let mut cust_stmt = conn.prepare(
+        "SELECT id, name, updated_at
+         FROM customers
+         WHERE archived_at IS NULL AND trim(name) <> ''",
+    )?;
+    let directory_customers = cust_stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, name, updated_at) in directory_customers {
+        let trimmed = name.trim().to_string();
+        if seen_customers.insert(trimmed.to_lowercase()) {
+            suggestions.push(CustomerSuggestion {
+                id: format!("kunde:{id}"),
+                customer_name: trimmed,
+                vehicle_name: None,
+                license_plate: None,
+                last_used_at: updated_at,
+            });
+        }
+    }
     suggestions.sort_by(|a, b| {
         b.last_used_at
             .cmp(&a.last_used_at)
@@ -913,7 +1238,7 @@ pub fn update_vehicle_hidden_columns(
 
 pub fn get_payment(conn: &Connection, id: &str) -> Result<Payment, ApiError> {
     conn.query_row(
-        "SELECT * FROM payments WHERE id = ?1",
+        &format!("{PAYMENT_SELECT} WHERE p.id = ?1"),
         [id],
         payment_from_row,
     )
@@ -925,10 +1250,10 @@ pub fn get_payment(conn: &Connection, id: &str) -> Result<Payment, ApiError> {
 
 /// Offene Zahlungen: weder bezahlt noch archiviert, älteste zuerst.
 pub fn list_open_payments(conn: &Connection) -> Result<Vec<Payment>, ApiError> {
-    let mut stmt = conn.prepare(
-        "SELECT * FROM payments WHERE paid_at IS NULL AND archived_at IS NULL
-         ORDER BY created_at ASC, id ASC",
-    )?;
+    let mut stmt = conn.prepare(&format!(
+        "{PAYMENT_SELECT} WHERE p.paid_at IS NULL AND p.archived_at IS NULL
+         ORDER BY p.created_at ASC, p.id ASC"
+    ))?;
     let payments = stmt
         .query_map([], payment_from_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -937,10 +1262,10 @@ pub fn list_open_payments(conn: &Connection) -> Result<Vec<Payment>, ApiError> {
 
 /// Bezahlte Kosten für die öffentliche Historie, jüngste zuerst.
 pub fn list_paid_payments(conn: &Connection) -> Result<Vec<Payment>, ApiError> {
-    let mut stmt = conn.prepare(
-        "SELECT * FROM payments WHERE paid_at IS NOT NULL AND archived_at IS NULL
-         ORDER BY paid_at DESC, id ASC",
-    )?;
+    let mut stmt = conn.prepare(&format!(
+        "{PAYMENT_SELECT} WHERE p.paid_at IS NOT NULL AND p.archived_at IS NULL
+         ORDER BY p.paid_at DESC, p.id ASC"
+    ))?;
     let payments = stmt
         .query_map([], payment_from_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1005,6 +1330,40 @@ pub fn update_payment(
     patch: PaymentPatch,
 ) -> Result<Payment, ApiError> {
     let current = get_payment(conn, id)?;
+    // Gehört der Betrag zu einer gestellten Rechnung, kommen Kunde, Fahrzeug und
+    // Betrag von dort. Ändern lässt sich nur noch die Notiz.
+    if let Some(number) = current.invoice_number.as_deref() {
+        let changes_amount = patch
+            .amount_cents
+            .is_some_and(|amount| amount != current.amount_cents);
+        let changes_customer = patch
+            .customer_name
+            .as_deref()
+            .is_some_and(|name| name.trim() != current.customer_name);
+        let changes_vehicle = patch
+            .vehicle_id
+            .as_ref()
+            .is_some_and(|vehicle_id| *vehicle_id != current.vehicle_id);
+        if changes_amount || changes_customer || changes_vehicle {
+            return Err(ApiError::validation(
+                if changes_amount {
+                    "amountCents"
+                } else {
+                    "customerName"
+                },
+                &format!("Gehört zur Rechnung {number}. Zum Ändern die Rechnung stornieren."),
+            ));
+        }
+        let note = patch
+            .note
+            .map(|value| value.trim().to_string())
+            .unwrap_or_else(|| current.note.clone());
+        conn.execute(
+            "UPDATE payments SET note = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, note, now(conn)?],
+        )?;
+        return get_payment(conn, id);
+    }
     let customer_changed = patch.customer_name.is_some();
     let customer_name = patch
         .customer_name
@@ -1132,12 +1491,97 @@ mod tests {
         assert!(tables.contains(&"vehicle_history".to_string()));
         assert!(tables.contains(&"hidden_entry_history".to_string()));
         assert!(tables.contains(&"ui_preferences".to_string()));
+        for table in [
+            "invoices",
+            "invoice_assets",
+            "invoice_settings",
+            "invoice_counters",
+            "invoice_catalog",
+        ] {
+            assert!(tables.contains(&table.to_string()), "{table} fehlt");
+        }
+    }
+
+    #[test]
+    fn migration_ergaenzt_rechnungen_und_laesst_zahlungen_unveraendert() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        // Stand unmittelbar vor Version 12, die die Rechnungen ergänzt hat.
+        let previous_version = 11;
+        for migration in &MIGRATIONS[..previous_version] {
+            conn.execute_batch(migration).unwrap();
+        }
+        conn.pragma_update(None, "user_version", previous_version as i64)
+            .unwrap();
+        conn.execute(
+            "INSERT INTO payments (id, customer_name, amount_cents, note, created_at, updated_at)
+             VALUES ('alt', 'Altbestand', 48650, 'Bremsen', ?1, ?1)",
+            ["2026-01-01T00:00:00.000Z"],
+        )
+        .unwrap();
+
+        migrate(&mut conn).unwrap();
+
+        assert_eq!(schema_version(&conn).unwrap(), MIGRATIONS.len() as i64);
+        let payment = get_payment(&conn, "alt").unwrap();
+        assert_eq!(payment.amount_cents, 48650);
+        assert_eq!(payment.note, "Bremsen");
+        assert_eq!(payment.invoice_id, None);
+        assert_eq!(payment.invoice_number, None);
+        assert_eq!(list_open_payments(&conn).unwrap(), vec![payment]);
+        let invoices: i64 = conn
+            .query_row("SELECT COUNT(*) FROM invoices", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(invoices, 0);
+
+        // Die Datenbank selbst hält die Regeln ein: Ein Entwurf hat keine Nummer,
+        // eine gestellte Rechnung immer eine.
+        let insert = |status: &str, number: Option<&str>| {
+            conn.execute(
+                "INSERT INTO invoices
+                    (id, status, kind, number, invoice_date, doc, created_at, updated_at)
+                 VALUES (?1, ?2, 'invoice', ?3, '2026-11-19', '{}', 'jetzt', 'jetzt')",
+                params![format!("{status}-{number:?}"), status, number],
+            )
+        };
+        assert!(insert("draft", Some("RE-1")).is_err());
+        assert!(insert("issued", None).is_err());
+        assert!(insert("draft", None).is_ok());
+        assert!(insert("issued", Some("RE-1")).is_ok());
+        // Jede Nummer gibt es nur einmal.
+        assert!(conn
+            .execute(
+                "INSERT INTO invoices
+                    (id, status, kind, number, invoice_date, doc, created_at, updated_at)
+                 VALUES ('doppelt', 'issued', 'invoice', 'RE-1', '2026-11-19', '{}', 'jetzt', 'jetzt')",
+                [],
+            )
+            .is_err());
+    }
+
+    #[test]
+    fn neuere_schemaversion_wird_beim_oeffnen_und_migrieren_abgelehnt() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("zukunft.db");
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            migrate(&mut conn).unwrap();
+            conn.pragma_update(None, "user_version", (MIGRATIONS.len() as i64) + 1)
+                .unwrap();
+            let err = migrate(&mut conn).unwrap_err();
+            assert_eq!(err.code, ErrorCode::Database);
+            assert_eq!(err.message, NEWER_SCHEMA_ERROR);
+        }
+        let err = open(&path).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Database);
+        assert_eq!(err.message, NEWER_SCHEMA_ERROR);
     }
 
     #[test]
     fn migration_fuegt_optionalen_termin_zu_bestandsfahrzeugen_hinzu() {
         let mut conn = Connection::open_in_memory().unwrap();
-        let previous_version = MIGRATIONS.len() - 1;
+        // Stand unmittelbar vor Version 11, die den Termin ergänzt hat.
+        let previous_version = 10;
         for migration in &MIGRATIONS[..previous_version] {
             conn.execute_batch(migration).unwrap();
         }

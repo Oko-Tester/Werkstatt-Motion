@@ -3,6 +3,8 @@ import * as api from "../api";
 import { toApiError } from "../api";
 import { VEHICLE_COLUMN_IDS } from "../types";
 import type {
+  CustomerSuggestion,
+  CustomerVehicle,
   Vehicle,
   VehicleColumnId,
   VehicleDraft,
@@ -40,7 +42,10 @@ function isVehicleDraftEmpty(draft: VehicleDraft): boolean {
 interface VehiclesDeps {
   feedback: Feedback;
   drafts: DraftSupport;
+  openArea?: (id: string) => void;
   refreshCustomerSuggestions: () => Promise<void>;
+  /** Wird gerufen, sobald ein gespeichertes Fahrzeug auf „Fertig“ gesetzt wurde. */
+  onVehicleDone?: (vehicle: Vehicle) => void;
 }
 
 /**
@@ -48,7 +53,13 @@ interface VehiclesDeps {
  * Archiv. Lebt über Bereichswechsel hinweg, weil auch der Kalender dieselben
  * Fahrzeuge zeigt.
  */
-export function useVehicles({ feedback, drafts, refreshCustomerSuggestions }: VehiclesDeps) {
+export function useVehicles({
+  feedback,
+  drafts,
+  openArea,
+  refreshCustomerSuggestions,
+  onVehicleDone,
+}: VehiclesDeps) {
   const { showNotice, showUndo, clearUndo } = feedback;
   const { clearFieldError, setFieldError, fieldErrorsRef, creatingRef, setAutoFocusId } = drafts;
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
@@ -229,30 +240,52 @@ export function useVehicles({ feedback, drafts, refreshCustomerSuggestions }: Ve
       updateVehicleDraft(id, { [field]: value });
       return;
     }
-    void saveVehicleText(id, field, value);
+    void saveVehiclePatch(id, { [field]: value });
   }
 
-  async function saveVehicleText(id: string, field: VehicleTextField, value: string) {
+  function selectVehicleCustomer(id: string, suggestion: CustomerSuggestion) {
+    const hasVehicleDetails =
+      (suggestion.vehicleName !== null && suggestion.vehicleName.trim() !== "") ||
+      (suggestion.licensePlate !== null && suggestion.licensePlate.trim() !== "");
+    const patch: api.VehiclePatch = hasVehicleDetails
+      ? {
+          customerName: suggestion.customerName,
+          vehicleName: suggestion.vehicleName ?? "",
+          licensePlate: suggestion.licensePlate ?? "",
+        }
+      : { customerName: suggestion.customerName };
+    if (isDraftId(id)) {
+      updateVehicleDraft(id, patch);
+      return;
+    }
+    void saveVehiclePatch(id, patch);
+  }
+
+  async function saveVehiclePatch(id: string, patch: api.VehiclePatch) {
     const vehicle = vehiclesRef.current.find((entry) => entry.id === id);
     if (!vehicle) {
       return;
     }
-    clearFieldError(id, field);
-    if (vehicle[field] === value) {
+    const fields = Object.keys(patch) as VehicleTextField[];
+    for (const field of fields) {
+      clearFieldError(id, field);
+    }
+    const unchanged = fields.every((field) => vehicle[field] === patch[field]);
+    if (unchanged) {
       return;
     }
     const previous = vehicle;
     setVehicles((prev) =>
-      prev.map((entry) => (entry.id === id ? { ...entry, [field]: value } : entry)),
+      prev.map((entry) => (entry.id === id ? { ...entry, ...patch } : entry)),
     );
     try {
-      const saved = await api.updateVehicle(id, { [field]: value });
+      const saved = await api.updateVehicle(id, patch);
       setVehicles((prev) => prev.map((entry) => (entry.id === id ? saved : entry)));
       void refreshCustomerSuggestions();
     } catch (err) {
       const apiErr = toApiError(err);
       setVehicles((prev) => prev.map((entry) => (entry.id === id ? previous : entry)));
-      setFieldError(id, apiErr.field ?? field, apiErr.message);
+      setFieldError(id, apiErr.field ?? fields[0] ?? "customerName", apiErr.message);
     }
   }
 
@@ -312,6 +345,7 @@ export function useVehicles({ feedback, drafts, refreshCustomerSuggestions }: Ve
       const saved = await api.updateVehicleStatus(id, field, value);
       setVehicles((prev) => prev.map((entry) => (entry.id === id ? saved : entry)));
       if (field === "isDone") void refreshCustomerSuggestions();
+      if (field === "isDone" && value) onVehicleDone?.(saved);
     } catch (err) {
       setVehicles((prev) => prev.map((entry) => (entry.id === id ? previous : entry)));
       showNotice(toApiError(err).message);
@@ -402,6 +436,44 @@ export function useVehicles({ feedback, drafts, refreshCustomerSuggestions }: Ve
     }
   }
 
+  /** Legt ein Fahrzeug direkt aus gescannten Fahrzeugschein-Daten an. */
+  async function createVehicleFromScan(input: api.NewVehicleInput): Promise<Vehicle> {
+    const created = await api.createVehicle(input);
+    setVehicles((prev) => [...prev, created]);
+    void refreshCustomerSuggestions();
+    return created;
+  }
+
+  /** Übernimmt ein Stammfahrzeug aus einer Kundenakte direkt in die aktive Werkstattliste. */
+  async function addFromCustomerVehicle(customerName: string, vehicle: CustomerVehicle) {
+    try {
+      const created = await api.createVehicle({
+        customerName,
+        vehicleName: vehicle.vehicleName,
+        licensePlate: vehicle.licensePlate,
+        note: "",
+      });
+      setSearch("");
+      setVehicles((prev) => [...prev, created]);
+      void refreshCustomerSuggestions();
+      openArea?.("vehicles");
+      const label =
+        [created.vehicleName, created.licensePlate].filter(Boolean).join(" · ") ||
+        created.customerName;
+      showNotice(`Fahrzeug „${label}“ in die Werkstattliste aufgenommen.`);
+    } catch (err) {
+      showNotice(toApiError(err).message);
+    }
+  }
+
+  async function refresh() {
+    try {
+      setVehicles(await api.listVehicles());
+    } catch {
+      // Ein fehlgeschlagener Hintergrund-Refresh belässt den aktuellen Stand.
+    }
+  }
+
   return {
     list: vehicles,
     visibleVehicles,
@@ -411,7 +483,10 @@ export function useVehicles({ feedback, drafts, refreshCustomerSuggestions }: Ve
     search,
     setSearch,
     add: addVehicle,
+    addFromCustomerVehicle,
+    createFromScan: createVehicleFromScan,
     commitText: commitVehicleText,
+    selectCustomer: selectVehicleCustomer,
     changeAppointment: changeVehicleAppointment,
     toggleStatus: toggleVehicleStatus,
     archive: archiveVehicle,
@@ -419,6 +494,7 @@ export function useVehicles({ feedback, drafts, refreshCustomerSuggestions }: Ve
     move: moveVehicle,
     changeColumnOrder: changeVehicleColumnOrder,
     changeHiddenColumns: changeVehicleHiddenColumns,
+    refresh,
     setList: setVehicles,
     setDrafts: setVehicleDrafts,
     setColumnOrder: setVehicleColumnOrder,

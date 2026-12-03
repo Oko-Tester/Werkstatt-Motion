@@ -1,11 +1,13 @@
 import { useRef, useState } from "react";
 import type { DragEvent, FocusEvent, KeyboardEvent, ReactNode } from "react";
 import type {
+  CustomerSuggestion,
   VehicleColumnId,
   VehicleStatusField,
   VehicleTextField,
 } from "../types";
 import { AppointmentField } from "./AppointmentField";
+import { CustomerAutocomplete } from "./CustomerAutocomplete";
 import { InlineTextField } from "./InlineTextField";
 import { StatusToggle } from "./StatusToggle";
 
@@ -30,10 +32,17 @@ interface VehicleRowProps {
   isDragging: boolean;
   isDropTarget: boolean;
   errors?: Record<string, string>;
+  customerSuggestions?: CustomerSuggestion[];
+  /** ID des Kunden im Kundenverzeichnis, falls vorhanden (für den Direktsprung). */
+  customerId?: string | null;
   onCommitText: (id: string, field: VehicleTextField, value: string) => void;
+  onSelectCustomer?: (id: string, suggestion: CustomerSuggestion) => void;
+  onOpenCustomer?: (customerId: string) => void;
   onAppointmentChange: (id: string, appointmentAt: string | null) => void;
   onToggleStatus: (id: string, field: VehicleStatusField, value: boolean) => void;
   onArchive: (id: string) => void;
+  /** Öffnet die Rechnung zu diesem Fahrzeug oder legt den Entwurf an. */
+  onInvoice?: (id: string) => void;
   onRowLeave?: (id: string) => void;
   onDragStart: () => void;
   onDragEnd: () => void;
@@ -51,10 +60,15 @@ export function VehicleRow({
   isDragging,
   isDropTarget,
   errors,
+  customerSuggestions = [],
+  customerId = null,
   onCommitText,
+  onSelectCustomer,
+  onOpenCustomer,
   onAppointmentChange,
   onToggleStatus,
   onArchive,
+  onInvoice,
   onRowLeave,
   onDragStart,
   onDragEnd,
@@ -132,17 +146,55 @@ export function VehicleRow({
             onChange={changeAppointment}
           />
         );
-      case "customerName":
-        return (
-          <InlineTextField
+      case "customerName": {
+        const input = (
+          <CustomerAutocomplete
             value={vehicle.customerName}
             label="Kunde"
             placeholder="Kunde"
+            suggestions={customerSuggestions}
             autoFocus={autoFocus}
+            openOnFocus={isDraft}
             error={errors?.customerName}
             onCommit={(value) => onCommitText(vehicle.id, "customerName", value)}
+            onSelect={
+              onSelectCustomer !== undefined
+                ? (suggestion) => onSelectCustomer(vehicle.id, suggestion)
+                : undefined
+            }
           />
         );
+        if (isDraft || customerId === null || onOpenCustomer === undefined) {
+          return input;
+        }
+        return (
+          <div className="vehicle-customer-cell">
+            {input}
+            <button
+              type="button"
+              className="icon-button vehicle-customer-link"
+              aria-label={`Kundenakte von ${vehicle.customerName} öffnen`}
+              title="Kundenakte öffnen"
+              onClick={() => onOpenCustomer(customerId)}
+            >
+              <svg
+                aria-hidden="true"
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" />
+                <circle cx="12" cy="7" r="4" />
+              </svg>
+            </button>
+          </div>
+        );
+      }
       case "vehicleName":
         return (
           <InlineTextField
@@ -278,6 +330,32 @@ export function VehicleRow({
         </td>
       ))}
       <td className="cell-archive">
+        {!isDraft && onInvoice !== undefined && (
+          <button
+            type="button"
+            className="icon-button"
+            aria-label={`Rechnung für ${rowName}`}
+            title="Rechnung schreiben"
+            onClick={() => onInvoice(vehicle.id)}
+          >
+            <svg
+              aria-hidden="true"
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+              <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+              <path d="M8 13h8" />
+              <path d="M8 17h5" />
+            </svg>
+          </button>
+        )}
         <button
           type="button"
           className="icon-button"

@@ -6,6 +6,8 @@ interface UndoState {
   id: number;
   message: string;
   undo: () => void;
+  /** Beschriftung der Aktion; ohne Angabe „Rückgängig“. */
+  label?: string;
 }
 
 const UNDO_TIMEOUT_MS = 6000;
@@ -16,6 +18,8 @@ export interface Feedback {
   showNotice: (message: string) => void;
   /** Zeigt die Rückgängig-Leiste für die letzte Aktion. */
   showUndo: (message: string, undo: () => void) => void;
+  /** Zeigt dieselbe Leiste mit einer eigenen Aktion, z. B. „Öffnen“. */
+  showAction: (message: string, label: string, action: () => void) => void;
   /** Blendet die Rückgängig-Leiste aus. */
   clearUndo: () => void;
 }
@@ -56,6 +60,10 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
       counterRef.current += 1;
       setUndoState({ id: counterRef.current, message, undo });
     },
+    showAction(message, label, action) {
+      counterRef.current += 1;
+      setUndoState({ id: counterRef.current, message, undo: action, label });
+    },
     clearUndo() {
       setUndoState(null);
     },
@@ -75,6 +83,7 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
           message={undoState.message}
           onUndo={undoState.undo}
           onDismiss={() => setUndoState(null)}
+          actionLabel={undoState.label}
         />
       )}
     </FeedbackContext.Provider>

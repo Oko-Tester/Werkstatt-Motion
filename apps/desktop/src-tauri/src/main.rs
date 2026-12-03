@@ -3,12 +3,15 @@
 mod backup;
 mod commands;
 mod crypto;
+mod customers;
 mod db;
 mod error;
 mod google;
 mod hidden;
+mod invoice;
 mod keys;
 mod models;
+mod scanner;
 
 use std::sync::Mutex;
 
@@ -18,6 +21,7 @@ use commands::{Db, DbState, SecretSessions, StoragePaths, Vault, VaultState};
 use error::ApiError;
 use google::GoogleState;
 use keys::KeyStore;
+use scanner::ScannerState;
 
 fn main() {
     tauri::Builder::default()
@@ -76,6 +80,16 @@ fn main() {
                 key_error = Some(err);
             }
 
+            // Verworfene Rechnungsentwürfe ließen sich bis hierher zurückholen; mit
+            // dem Start räumt die App sie endgültig weg. Ein Fehler dabei ist
+            // harmlos, der nächste Start holt es nach.
+            if let Some(conn) = conn.as_ref() {
+                let _ = invoice::store::purge_discarded_drafts(conn);
+            }
+            // Ebenso die Kopien, die zum Ansehen im PDF-Programm geöffnet wurden.
+            let invoices_dir = invoice::files::opened_dir(&data_dir);
+            invoice::files::clear_opened(&invoices_dir);
+
             app.manage(Db(Mutex::new(DbState {
                 conn,
                 startup_error: db_error,
@@ -88,11 +102,14 @@ fn main() {
             })));
             app.manage(SecretSessions::default());
             app.manage(GoogleState::default());
+            app.manage(ScannerState::default());
             app.manage(StoragePaths {
                 db_path,
                 backups_dir: data_dir.join("backups"),
                 settings_path: data_dir.join(backup::BACKUP_SETTINGS_FILE),
                 google_path: data_dir.join(google::SETTINGS_FILE),
+                invoice_settings_path: data_dir.join(invoice::files::SETTINGS_FILE),
+                invoices_dir,
             });
             Ok(())
         })
@@ -146,6 +163,48 @@ fn main() {
             commands::google_sync,
             commands::google_set_content,
             commands::google_disconnect,
+            commands::list_invoices,
+            commands::get_invoice,
+            commands::create_invoice_draft,
+            commands::update_invoice_draft,
+            commands::discard_invoice_draft,
+            commands::restore_invoice_draft,
+            commands::issue_invoice,
+            commands::cancel_invoice,
+            commands::set_invoice_paid,
+            commands::preview_invoice,
+            commands::preview_invoice_sample,
+            commands::save_invoice_pdf,
+            commands::open_invoice_pdf,
+            commands::get_invoice_settings,
+            commands::update_invoice_settings,
+            commands::choose_invoice_logo,
+            commands::clear_invoice_logo,
+            commands::set_next_invoice_number,
+            commands::choose_invoice_export_dir,
+            commands::clear_invoice_export_dir,
+            commands::list_invoice_catalog,
+            commands::list_invoice_recipients,
+            commands::list_customers,
+            commands::get_customer,
+            commands::create_customer,
+            commands::update_customer,
+            commands::archive_customer,
+            commands::restore_customer,
+            commands::merge_customers,
+            commands::create_customer_vehicle,
+            commands::update_customer_vehicle,
+            commands::archive_customer_vehicle,
+            commands::restore_customer_vehicle,
+            commands::list_customer_vehicles_by_name,
+            commands::get_scanner_status,
+            commands::save_mistral_api_key,
+            commands::clear_mistral_api_key,
+            commands::test_mistral_api_key,
+            commands::start_phone_scan,
+            commands::poll_phone_scan,
+            commands::cancel_phone_scan,
+            commands::scan_registration_file,
         ])
         .run(tauri::generate_context!())
         .expect("Fehler beim Starten der Tauri-Anwendung");

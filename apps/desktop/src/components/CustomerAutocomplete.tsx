@@ -12,7 +12,11 @@ interface CustomerAutocompleteProps {
   onSelect?: (suggestion: CustomerSuggestion) => void;
   placeholder?: string;
   autoFocus?: boolean;
+  /** Öffnet die Vorschläge bereits beim Fokussieren eines gefüllten Feldes (Standard: true). */
+  openOnFocus?: boolean;
   error?: string;
+  /** Name der Vorschlagsliste für Vorlesehilfen; Standard ist „Kundenvorschläge“. */
+  suggestionsLabel?: string;
 }
 
 interface SuggestionsPosition {
@@ -75,7 +79,9 @@ export function CustomerAutocomplete({
   onSelect,
   placeholder,
   autoFocus,
+  openOnFocus = true,
   error,
+  suggestionsLabel = "Kundenvorschläge",
 }: CustomerAutocompleteProps) {
   const [draft, setDraft] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
@@ -196,11 +202,13 @@ export function CustomerAutocomplete({
       }
     } else if (event.key === "Escape") {
       event.preventDefault();
-      if (open) {
+      if (showMatches) {
         setOpen(false);
         setActiveIndex(-1);
       } else {
         setDraft(null);
+        setOpen(false);
+        setActiveIndex(-1);
         if (error !== undefined) onCommit(value);
       }
     } else if (event.key === "Tab") {
@@ -238,7 +246,7 @@ export function CustomerAutocomplete({
         autoFocus={autoFocus}
         autoComplete="off"
         onFocus={() => {
-          if (normalize(currentValue) !== "") {
+          if (openOnFocus && normalize(currentValue) !== "") {
             setOpen(true);
             setActiveIndex(matches.length > 0 ? 0 : -1);
           }
@@ -258,7 +266,8 @@ export function CustomerAutocomplete({
             className="customer-suggestions"
             id={listId}
             role="listbox"
-            aria-label="Kundenvorschläge"
+            aria-label={suggestionsLabel}
+            data-keeps-row-focus="true"
             style={
               suggestionsPosition === null
                 ? { visibility: "hidden" }

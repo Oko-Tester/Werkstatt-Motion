@@ -6,6 +6,7 @@ import type {
   MouseEvent as ReactMouseEvent,
 } from "react";
 import type {
+  CustomerSuggestion,
   FieldErrors,
   Vehicle,
   VehicleColumnId,
@@ -28,10 +29,17 @@ interface VehicleTableProps {
   onAdd: () => void;
   autoFocusId: string | null;
   fieldErrors: FieldErrors;
+  customerSuggestions?: CustomerSuggestion[];
+  /** Zuordnung normalisierter Kundenname → Kunden-ID für den Sprung in die Kundenakte. */
+  customerIdsByName?: ReadonlyMap<string, string>;
   onCommitText: (id: string, field: VehicleTextField, value: string) => void;
+  onSelectCustomer?: (id: string, suggestion: CustomerSuggestion) => void;
+  onOpenCustomer?: (customerId: string) => void;
   onAppointmentChange: (id: string, appointmentAt: string | null) => void;
   onToggleStatus: (id: string, field: VehicleStatusField, value: boolean) => void;
   onArchive: (id: string) => void;
+  /** Rechnung zu einem Fahrzeug; ohne Angabe gibt es das Symbol nicht. */
+  onInvoice?: (id: string) => void;
   onDraftRowLeave: (draftId: string) => void;
   onMove: (dragId: string, targetId: string) => void;
   onColumnOrderChange: (columnOrder: VehicleColumnId[]) => void;
@@ -86,10 +94,15 @@ export function VehicleTable({
   onAdd,
   autoFocusId,
   fieldErrors,
+  customerSuggestions = [],
+  customerIdsByName,
   onCommitText,
+  onSelectCustomer,
+  onOpenCustomer,
   onAppointmentChange,
   onToggleStatus,
   onArchive,
+  onInvoice,
   onDraftRowLeave,
   onMove,
   onColumnOrderChange,
@@ -212,7 +225,7 @@ export function VehicleTable({
           {visibleColumns.map((id) => (
             <col key={id} className={COLUMN_META[id].widthClass} />
           ))}
-          <col className="col-archiv" />
+          <col className={onInvoice === undefined ? "col-archiv" : "col-archiv has-invoice"} />
         </colgroup>
         <thead onContextMenu={openColumnMenu}>
           <tr>
@@ -270,7 +283,7 @@ export function VehicleTable({
                 </th>
               );
             })}
-            <th scope="col"><span className="visually-hidden">Archivieren</span></th>
+            <th scope="col"><span className="visually-hidden">Rechnung und Archivieren</span></th>
           </tr>
         </thead>
         <tbody>
@@ -292,33 +305,42 @@ export function VehicleTable({
           {isEmpty && (
             <tr><td colSpan={tableColumnCount} className="empty-cell">Keine Fahrzeuge gefunden</td></tr>
           )}
-          {vehicles.map((vehicle) => (
-            <VehicleRow
-              key={vehicle.id}
-              vehicle={vehicle}
-              columnOrder={visibleColumns}
-              isDraft={false}
-              autoFocus={vehicle.id === autoFocusId}
-              isDragging={vehicle.id === dragId}
-              isDropTarget={vehicle.id === dropTargetId && dragId !== null && dragId !== vehicle.id}
-              errors={fieldErrors[vehicle.id]}
-              onCommitText={onCommitText}
-              onAppointmentChange={onAppointmentChange}
-              onToggleStatus={onToggleStatus}
-              onArchive={onArchive}
-              onDragStart={() => setDragId(vehicle.id)}
-              onDragEnd={resetRowDrag}
-              onDragOver={() => {
-                if (dragId !== null) setDropTargetId(vehicle.id);
-              }}
-              onDrop={() => {
-                if (dragId !== null && dragId !== vehicle.id) onMove(dragId, vehicle.id);
-                resetRowDrag();
-              }}
-              onMoveUp={() => moveByKeyboard(vehicle.id, -1)}
-              onMoveDown={() => moveByKeyboard(vehicle.id, 1)}
-            />
-          ))}
+          {vehicles.map((vehicle) => {
+            const customerId =
+              customerIdsByName?.get(vehicle.customerName.trim().toLocaleLowerCase("de-DE")) ?? null;
+            return (
+              <VehicleRow
+                key={vehicle.id}
+                vehicle={vehicle}
+                columnOrder={visibleColumns}
+                isDraft={false}
+                autoFocus={vehicle.id === autoFocusId}
+                isDragging={vehicle.id === dragId}
+                isDropTarget={vehicle.id === dropTargetId && dragId !== null && dragId !== vehicle.id}
+                errors={fieldErrors[vehicle.id]}
+                customerSuggestions={customerSuggestions}
+                customerId={customerId}
+                onCommitText={onCommitText}
+                onSelectCustomer={onSelectCustomer}
+                onOpenCustomer={onOpenCustomer}
+                onAppointmentChange={onAppointmentChange}
+                onToggleStatus={onToggleStatus}
+                onArchive={onArchive}
+                onInvoice={onInvoice}
+                onDragStart={() => setDragId(vehicle.id)}
+                onDragEnd={resetRowDrag}
+                onDragOver={() => {
+                  if (dragId !== null) setDropTargetId(vehicle.id);
+                }}
+                onDrop={() => {
+                  if (dragId !== null && dragId !== vehicle.id) onMove(dragId, vehicle.id);
+                  resetRowDrag();
+                }}
+                onMoveUp={() => moveByKeyboard(vehicle.id, -1)}
+                onMoveDown={() => moveByKeyboard(vehicle.id, 1)}
+              />
+            );
+          })}
           {draftRows.map((draft) => (
             <VehicleRow
               key={draft.id}
@@ -329,7 +351,9 @@ export function VehicleTable({
               isDragging={false}
               isDropTarget={false}
               errors={fieldErrors[draft.id]}
+              customerSuggestions={customerSuggestions}
               onCommitText={onCommitText}
+              onSelectCustomer={onSelectCustomer}
               onAppointmentChange={onAppointmentChange}
               onToggleStatus={onToggleStatus}
               onArchive={onArchive}
@@ -381,7 +405,7 @@ export function VehicleTable({
         )}
       <button type="button" className="vehicle-add-row" onClick={onAdd}>
         <span aria-hidden="true">+</span>
-        <span>Neuen Kunden hinzufügen</span>
+        <span>Fahrzeug hinzufügen</span>
       </button>
     </div>
   );

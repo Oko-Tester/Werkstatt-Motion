@@ -1,12 +1,29 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   ApiError,
+  Customer,
+  CustomerDetail,
+  CustomerInput,
   CustomerSuggestion,
+  CustomerSummary,
+  CustomerVehicle,
+  CustomerVehicleInput,
+  ExtractedRegistration,
   GoogleContent,
   GoogleStatus,
   HiddenEntry,
   HiddenStatus,
+  InvoiceCatalogEntry,
+  InvoiceDetail,
+  InvoiceDoc,
+  InvoiceRecipientSuggestion,
+  InvoiceSettings,
+  InvoiceSettingsView,
+  InvoiceSummary,
   Payment,
+  ScanPollStatus,
+  ScanSessionInfo,
+  ScannerStatus,
   SecretHistoryEntry,
   UiPreferences,
   Vehicle,
@@ -344,6 +361,227 @@ export function setGoogleContent(content: GoogleContent): Promise<GoogleStatus> 
  */
 export function disconnectGoogle(deleteCalendar: boolean): Promise<GoogleStatus> {
   return invoke("google_disconnect", { deleteCalendar });
+}
+
+// ---------- Rechnungen ----------
+
+/** Woraus ein neuer Entwurf entsteht. Ohne Angabe ist er leer. */
+export interface NewInvoiceDraftInput {
+  /** Kunde aus dem Kundenverzeichnis: Name und Anschrift werden übernommen. */
+  customerId?: string;
+  /** Stammfahrzeug eines Kunden: Anschrift und Fahrzeugdaten werden übernommen. */
+  customerVehicleId?: string;
+  /** Fahrzeug aus der Liste: Kunde, Fahrzeug und offene Beträge werden übernommen. */
+  vehicleId?: string;
+  /** Ein offener Betrag wird zur Rechnung. */
+  paymentId?: string;
+  /** Inhalt einer vorhandenen Rechnung kopieren. */
+  copyOf?: string;
+}
+
+/** Eine gerade gestellte Rechnung und was aus der automatischen Ablage als PDF wurde. */
+export interface IssuedInvoice {
+  invoice: InvoiceDetail;
+  /** Wohin das PDF gelegt wurde; `null` ohne Ablageordner. */
+  exportedPath: string | null;
+  /** Grund, falls die Ablage nicht geklappt hat. Die Rechnung ist trotzdem gestellt. */
+  exportError: string | null;
+}
+
+export interface SavedFile {
+  saved: boolean;
+  path: string | null;
+}
+
+export function listInvoices(): Promise<InvoiceSummary[]> {
+  return invoke("list_invoices");
+}
+
+export function getInvoice(id: string): Promise<InvoiceDetail> {
+  return invoke("get_invoice", { id });
+}
+
+/**
+ * Legt einen Entwurf an. Gibt es zu Fahrzeug oder offenem Betrag schon einen Entwurf,
+ * kommt dieser zurück.
+ */
+export function createInvoiceDraft(input: NewInvoiceDraftInput = {}): Promise<InvoiceDetail> {
+  return invoke("create_invoice_draft", { input });
+}
+
+export function updateInvoiceDraft(id: string, doc: InvoiceDoc): Promise<InvoiceDetail> {
+  return invoke("update_invoice_draft", { id, doc });
+}
+
+export function discardInvoiceDraft(id: string): Promise<void> {
+  return invoke("discard_invoice_draft", { id });
+}
+
+export function restoreInvoiceDraft(id: string): Promise<InvoiceDetail> {
+  return invoke("restore_invoice_draft", { id });
+}
+
+/** Vergibt die Nummer und friert die Rechnung ein. Danach ist sie unveränderlich. */
+export function issueInvoice(id: string): Promise<IssuedInvoice> {
+  return invoke("issue_invoice", { id });
+}
+
+/** Storniert eine gestellte Rechnung; das Ergebnis ist die Stornorechnung. */
+export function cancelInvoice(id: string): Promise<IssuedInvoice> {
+  return invoke("cancel_invoice", { id });
+}
+
+export function setInvoicePaid(id: string, paid: boolean): Promise<InvoiceDetail> {
+  return invoke("set_invoice_paid", { id, paid });
+}
+
+/** Die Seiten als Vorschau (SVG, Base64) – derselbe Satz wie im PDF. */
+export function previewInvoice(id: string): Promise<string[]> {
+  return invoke("preview_invoice", { id });
+}
+
+/** Die Musterrechnung mit den aktuellen Einstellungen. */
+export function previewInvoiceSample(): Promise<string[]> {
+  return invoke("preview_invoice_sample");
+}
+
+/** Öffnet den nativen Speichern-Dialog und schreibt das PDF. */
+export function saveInvoicePdf(id: string): Promise<SavedFile> {
+  return invoke("save_invoice_pdf", { id });
+}
+
+/** Öffnet die Rechnung im PDF-Programm des Rechners, zum Ansehen und Drucken. */
+export function openInvoicePdf(id: string): Promise<string> {
+  return invoke("open_invoice_pdf", { id });
+}
+
+export function getInvoiceSettings(): Promise<InvoiceSettingsView> {
+  return invoke("get_invoice_settings");
+}
+
+export function updateInvoiceSettings(settings: InvoiceSettings): Promise<InvoiceSettingsView> {
+  return invoke("update_invoice_settings", { settings });
+}
+
+/** Öffnet den nativen Datei-Dialog für das Logo (PNG oder JPEG). */
+export function chooseInvoiceLogo(): Promise<InvoiceSettingsView> {
+  return invoke("choose_invoice_logo");
+}
+
+export function clearInvoiceLogo(): Promise<InvoiceSettingsView> {
+  return invoke("clear_invoice_logo");
+}
+
+/** Legt fest, mit welcher Zahl die nächste Rechnung weitergeht. */
+export function setNextInvoiceNumber(next: number): Promise<InvoiceSettingsView> {
+  return invoke("set_next_invoice_number", { next });
+}
+
+/** Öffnet den nativen Ordner-Dialog für die automatische Ablage der PDFs. */
+export function chooseInvoiceExportDir(): Promise<InvoiceSettingsView> {
+  return invoke("choose_invoice_export_dir");
+}
+
+export function clearInvoiceExportDir(): Promise<InvoiceSettingsView> {
+  return invoke("clear_invoice_export_dir");
+}
+
+export function listInvoiceCatalog(): Promise<InvoiceCatalogEntry[]> {
+  return invoke("list_invoice_catalog");
+}
+
+export function listInvoiceRecipients(): Promise<InvoiceRecipientSuggestion[]> {
+  return invoke("list_invoice_recipients");
+}
+
+// ---------- Kundenverzeichnis ----------
+
+export function listCustomers(): Promise<CustomerSummary[]> {
+  return invoke("list_customers");
+}
+
+export function getCustomer(id: string): Promise<CustomerDetail> {
+  return invoke("get_customer", { id });
+}
+
+export function createCustomer(input: CustomerInput): Promise<Customer> {
+  return invoke("create_customer", { input });
+}
+
+export function updateCustomer(id: string, input: CustomerInput): Promise<Customer> {
+  return invoke("update_customer", { id, input });
+}
+
+export function archiveCustomer(id: string): Promise<void> {
+  return invoke("archive_customer", { id });
+}
+
+export function restoreCustomer(id: string): Promise<Customer> {
+  return invoke("restore_customer", { id });
+}
+
+export function mergeCustomers(targetId: string, sourceId: string): Promise<CustomerDetail> {
+  return invoke("merge_customers", { targetId, sourceId });
+}
+
+export function createCustomerVehicle(
+  customerId: string,
+  input: CustomerVehicleInput,
+): Promise<CustomerVehicle> {
+  return invoke("create_customer_vehicle", { customerId, input });
+}
+
+export function updateCustomerVehicle(
+  id: string,
+  input: CustomerVehicleInput,
+): Promise<CustomerVehicle> {
+  return invoke("update_customer_vehicle", { id, input });
+}
+
+export function archiveCustomerVehicle(id: string): Promise<void> {
+  return invoke("archive_customer_vehicle", { id });
+}
+
+export function restoreCustomerVehicle(id: string): Promise<CustomerVehicle> {
+  return invoke("restore_customer_vehicle", { id });
+}
+
+export function listCustomerVehiclesByName(customerName: string): Promise<CustomerVehicle[]> {
+  return invoke("list_customer_vehicles_by_name", { customerName });
+}
+
+// ---------- Fahrzeugschein-Scanner ----------
+
+export function getScannerStatus(): Promise<ScannerStatus> {
+  return invoke("get_scanner_status");
+}
+
+export function saveMistralApiKey(apiKey: string): Promise<ScannerStatus> {
+  return invoke("save_mistral_api_key", { apiKey });
+}
+
+export function clearMistralApiKey(): Promise<ScannerStatus> {
+  return invoke("clear_mistral_api_key");
+}
+
+export function testMistralApiKey(): Promise<void> {
+  return invoke("test_mistral_api_key");
+}
+
+export function startPhoneScan(): Promise<ScanSessionInfo> {
+  return invoke("start_phone_scan");
+}
+
+export function pollPhoneScan(sessionId: string): Promise<ScanPollStatus> {
+  return invoke("poll_phone_scan", { sessionId });
+}
+
+export function cancelPhoneScan(sessionId: string): Promise<void> {
+  return invoke("cancel_phone_scan", { sessionId });
+}
+
+export function scanRegistrationFile(): Promise<ExtractedRegistration | null> {
+  return invoke("scan_registration_file");
 }
 
 /** Macht aus einem unbekannten Fehler einen anzeigbaren ApiError. */

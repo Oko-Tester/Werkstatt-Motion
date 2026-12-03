@@ -33,7 +33,10 @@ describe("Einstellungen", () => {
     expect(within(list).getAllByRole("button").map((button) => button.textContent)).toEqual([
       "Fahrzeuge",
       "Kalender",
+      "Kunden",
+      "Rechnungen",
       "Historie",
+      "Fahrzeugschein-Scanner",
       "Datensicherung",
     ]);
     expect(within(list).getByRole("button", { name: "Fahrzeuge" })).toHaveAttribute(
@@ -64,26 +67,29 @@ describe("Einstellungen", () => {
   });
 
   it("nimmt einen neuen Bereich samt seinen Einstellungen von selbst auf", async () => {
-    const customers: Area = {
-      id: "customers",
-      label: "Kunden",
+    const parts: Area = {
+      id: "parts",
+      label: "Teilelager",
       icon: <span aria-hidden="true" />,
-      Page: () => <p>Kundenseite</p>,
-      Settings: () => <p>Kundenoptionen</p>,
+      Page: () => <p>Teileseite</p>,
+      Settings: () => <p>Teileoptionen</p>,
     };
-    const { user, list } = await openSettings([...AREAS, customers]);
+    const { user, list } = await openSettings([...AREAS, parts]);
 
     expect(within(list).getAllByRole("button").map((button) => button.textContent)).toEqual([
       "Fahrzeuge",
       "Kalender",
-      "Historie",
       "Kunden",
+      "Rechnungen",
+      "Historie",
+      "Teilelager",
+      "Fahrzeugschein-Scanner",
       "Datensicherung",
     ]);
-    await user.click(within(list).getByRole("button", { name: "Kunden" }));
+    await user.click(within(list).getByRole("button", { name: "Teilelager" }));
 
-    const detail = screen.getByRole("region", { name: "Einstellungen für Kunden" });
-    expect(within(detail).getByText("Kundenoptionen")).toBeInTheDocument();
+    const detail = screen.getByRole("region", { name: "Einstellungen für Teilelager" });
+    expect(within(detail).getByText("Teileoptionen")).toBeInTheDocument();
   });
 });
 

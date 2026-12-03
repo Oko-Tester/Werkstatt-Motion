@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import * as api from "./api";
 import { toApiError } from "./api";
 import { AREAS } from "./areas";
@@ -12,7 +12,7 @@ import {
   createGoogleSyncScheduler,
 } from "./googleSync";
 import type { GoogleSyncScheduler } from "./googleSync";
-import { AreasProvider } from "./state/AreasProvider";
+import { AreasProvider, useAreaNavigation } from "./state/AreasProvider";
 import { FeedbackProvider, useFeedback } from "./state/feedback";
 import { HeaderSlotsProvider } from "./state/headerSlots";
 import { SearchFocusProvider } from "./state/searchFocus";
@@ -48,7 +48,7 @@ function AppFrame({ areas }: { areas: readonly Area[] }) {
   const { showNotice } = useFeedback();
   const { secret, confirmRestore, vehicles, loading } = useWorkshop();
   const googleSync = useRef<GoogleSyncScheduler | null>(null);
-  const [activeAreaId, setActiveAreaId] = useState(areas[0].id);
+  const { activeAreaId, openArea } = useAreaNavigation();
   const activeArea = areas.find((area) => area.id === activeAreaId) ?? areas[0];
   const ActivePage = activeArea.Page;
 
@@ -144,7 +144,7 @@ function AppFrame({ areas }: { areas: readonly Area[] }) {
         <NavRail
           areas={areas}
           activeAreaId={activeArea.id}
-          onSelectArea={setActiveAreaId}
+          onSelectArea={openArea}
           onOpenHiddenArea={secret.open}
         />
       }

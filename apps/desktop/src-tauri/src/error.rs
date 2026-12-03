@@ -26,6 +26,10 @@ pub enum ErrorCode {
     Backup,
     /// Verbindung zu Google (Anmeldung, Kalender-Abgleich) nicht möglich.
     Google,
+    /// Eine Rechnung ließ sich nicht als PDF erzeugen, ablegen oder öffnen.
+    Invoice,
+    /// Fahrzeugschein-Scanner (Handy-Verbindung oder Mistral-Auslesung) fehlgeschlagen.
+    Scanner,
 }
 
 impl ApiError {
@@ -93,6 +97,22 @@ impl ApiError {
     pub fn google(message: &str) -> Self {
         Self {
             code: ErrorCode::Google,
+            message: message.to_string(),
+            field: None,
+        }
+    }
+
+    pub fn invoice(message: &str) -> Self {
+        Self {
+            code: ErrorCode::Invoice,
+            message: message.to_string(),
+            field: None,
+        }
+    }
+
+    pub fn scanner(message: &str) -> Self {
+        Self {
+            code: ErrorCode::Scanner,
             message: message.to_string(),
             field: None,
         }

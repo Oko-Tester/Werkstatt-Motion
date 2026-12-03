@@ -85,11 +85,11 @@ describe("App: Laden und Suche", () => {
 });
 
 describe("App: Fahrzeug anlegen", () => {
-  it("startet einen neuen Kunden direkt unter der Fahrzeugtabelle", async () => {
+  it("startet ein neues Fahrzeug direkt unter der Fahrzeugtabelle", async () => {
     const user = userEvent.setup();
     await renderApp();
 
-    await user.click(screen.getByRole("button", { name: "Neuen Kunden hinzufügen" }));
+    await user.click(screen.getByRole("button", { name: "Fahrzeug hinzufügen" }));
 
     const draftCustomer = document.activeElement as HTMLInputElement;
     expect(draftCustomer).toHaveAttribute("placeholder", "Kunde");

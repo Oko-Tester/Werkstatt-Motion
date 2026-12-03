@@ -2,15 +2,17 @@ interface UndoBarProps {
   message: string;
   onUndo: () => void;
   onDismiss: () => void;
+  /** Beschriftung der Aktion; Standard ist „Rückgängig“. */
+  actionLabel?: string;
 }
 
 /** Kurzzeitig sichtbare Leiste nach Archivieren oder Bezahlen – ersetzt Bestätigungsdialoge. */
-export function UndoBar({ message, onUndo, onDismiss }: UndoBarProps) {
+export function UndoBar({ message, onUndo, onDismiss, actionLabel = "Rückgängig" }: UndoBarProps) {
   return (
     <div className="undo-bar" role="status">
       <span>{message}</span>
       <button type="button" className="undo-bar-action" onClick={onUndo}>
-        Rückgängig
+        {actionLabel}
       </button>
       <button type="button" className="icon-button" aria-label="Hinweis schließen" onClick={onDismiss}>
         <svg

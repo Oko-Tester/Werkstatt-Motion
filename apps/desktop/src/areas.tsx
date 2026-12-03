@@ -1,7 +1,10 @@
 import type { ComponentType, ReactNode } from "react";
 import { CalendarPage } from "./pages/CalendarPage";
 import { CalendarSettings } from "./pages/CalendarSettings";
+import { CustomersPage } from "./pages/CustomersPage";
 import { HistoryPage } from "./pages/HistoryPage";
+import { InvoicesPage } from "./pages/InvoicesPage";
+import { InvoicesSettings } from "./pages/InvoicesSettings";
 import { SettingsPage } from "./pages/SettingsPage";
 import { VehiclesPage } from "./pages/VehiclesPage";
 import { VehiclesSettings } from "./pages/VehiclesSettings";
@@ -87,6 +90,33 @@ export const AREAS: readonly Area[] = [
     ),
     Page: CalendarPage,
     Settings: CalendarSettings,
+  },
+  {
+    id: "customers",
+    label: "Kunden",
+    icon: (
+      <AreaIcon>
+        <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+        <circle cx="9" cy="7" r="4" />
+        <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+        <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+      </AreaIcon>
+    ),
+    Page: CustomersPage,
+  },
+  {
+    id: "invoices",
+    label: "Rechnungen",
+    icon: (
+      <AreaIcon>
+        <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+        <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+        <path d="M8 13h8" />
+        <path d="M8 17h5" />
+      </AreaIcon>
+    ),
+    Page: InvoicesPage,
+    Settings: InvoicesSettings,
   },
   {
     id: "history",

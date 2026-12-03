@@ -1,12 +1,21 @@
 import { mockIPC } from "@tauri-apps/api/mocks";
 import type {
   ApiError,
+  Customer,
+  CustomerDetail,
+  CustomerInput,
   CustomerSuggestion,
+  CustomerSummary,
+  CustomerVehicle,
+  CustomerVehicleInput,
+  ExtractedRegistration,
   GoogleContent,
   GooglePreviewEvent,
   GoogleStatus,
   HiddenEntry,
   Payment,
+  ScanPollStatus,
+  ScannerStatus,
   SecretHistoryEntry,
   UiPreferences,
   Vehicle,
@@ -14,6 +23,9 @@ import type {
   VehicleHistory,
 } from "../types";
 import { VEHICLE_COLUMN_IDS } from "../types";
+import type { InvoiceSettings } from "../types";
+import { createFakeInvoices } from "./fakeInvoices";
+import type { FakeInvoices } from "./fakeInvoices";
 
 /**
  * In-Memory-Nachbildung des Rust-Backends für Frontend-Tests.
@@ -46,14 +58,38 @@ export interface HiddenSeed {
   note?: string;
 }
 
+export interface CustomerVehicleSeed {
+  vehicleName?: string;
+  licensePlate?: string;
+  vin?: string;
+  firstRegistration?: string;
+  note?: string;
+}
+
+export interface CustomerSeed {
+  name: string;
+  extra?: string;
+  street?: string;
+  zip?: string;
+  city?: string;
+  phone?: string;
+  email?: string;
+  note?: string;
+  vehicles?: CustomerVehicleSeed[];
+}
+
 interface Snapshot {
   createdAt: string;
   vehicles: Vehicle[];
   vehicleHistory: VehicleHistory[];
   payments: Payment[];
+  customers: Customer[];
+  customerVehicles: CustomerVehicle[];
   hiddenEntries: HiddenEntry[];
   secretHistory: SecretHistoryEntry[];
   preferences: UiPreferences;
+  /** Rechnungen samt Einstellungen und Nummernkreis. */
+  invoices: unknown;
 }
 
 const SECOND_DIR_UNREACHABLE =
@@ -96,10 +132,23 @@ export interface FakeGoogleConfig {
   calendarDeleted: boolean;
 }
 
+export interface FakeScannerConfig {
+  apiKeyConfigured: boolean;
+  endpoint: string;
+  /** Fortschrittsfolge, die `poll_phone_scan` nacheinander zurückliefert. */
+  pollQueue: ScanPollStatus[];
+  /** Ergebnis für `scan_registration_file`; `null` simuliert einen abgebrochenen Dialog. */
+  fileResult: ExtractedRegistration | null;
+  /** Gestartete und abgebrochene Handy-Sitzungen (für Assertions). */
+  cancelledSessions: string[];
+}
+
 export interface FakeBackend {
   vehicles: Vehicle[];
   vehicleHistory: VehicleHistory[];
   payments: Payment[];
+  customers: Customer[];
+  customerVehicles: CustomerVehicle[];
   /** Im Fake Klartext; die echte Verschlüsselung wird in Rust getestet. */
   hiddenEntries: HiddenEntry[];
   secretHistory: SecretHistoryEntry[];
@@ -112,14 +161,24 @@ export interface FakeBackend {
   activeSessionTokens: Set<string>;
   planFailure: (cmd: string, error?: ApiError) => void;
   planCancel: (
-    cmd: "create_backup" | "prepare_restore" | "choose_second_backup_dir" | "backup_now",
+    cmd:
+      | "create_backup"
+      | "prepare_restore"
+      | "choose_second_backup_dir"
+      | "backup_now"
+      | "save_invoice_pdf"
+      | "choose_invoice_logo"
+      | "choose_invoice_export_dir",
   ) => void;
+  /** Rechnungen: Liste, Einstellungen, gemerkte Leistungen und Dateien. */
+  invoices: FakeInvoices;
   /**
    * Hält den nächsten `create_daily_backup` an, als hinge das Laufwerk; die
    * zurückgegebene Funktion gibt ihn wieder frei.
    */
   holdDailyBackup: () => () => void;
   google: FakeGoogleConfig;
+  scanner: FakeScannerConfig;
   /**
    * Beendet die wartende Anmeldung bei Google, als käme der Browser zurück: verbunden
    * (Standardkonto „kollege@gmail.com“) oder mit dem übergebenen Fehler.
@@ -252,15 +311,32 @@ function normalizeHiddenColumns(
 export function installFakeBackend(seed?: {
   vehicles?: VehicleSeed[];
   payments?: PaymentSeed[];
+  customers?: CustomerSeed[];
   hidden?: HiddenSeed[];
   hiddenError?: ApiError;
   uiPreferences?: Partial<UiPreferences>;
+  /** Betriebsangaben für Rechnungen; ohne sie lässt sich keine Rechnung stellen. */
+  invoiceSettings?: Partial<InvoiceSettings>;
 }): FakeBackend {
   let idCounter = 0;
   let clock = 0;
   let sessionCounter = 0;
+  let scanSessionCounter = 0;
   const nextId = (prefix: string) => `${prefix}-${++idCounter}`;
   const nextTimestamp = () => new Date(1700000000000 + ++clock * 1000).toISOString();
+
+  const scanner: FakeScannerConfig = {
+    apiKeyConfigured: false,
+    endpoint: "https://api.eu.mistral.ai",
+    pollQueue: [],
+    fileResult: null,
+    cancelledSessions: [],
+  };
+  let activeScanSessionId: string | null = null;
+  const scannerStatus = (): ScannerStatus => ({
+    apiKeyConfigured: scanner.apiKeyConfigured,
+    endpoint: scanner.endpoint,
+  });
 
   const vehicles: Vehicle[] = (seed?.vehicles ?? []).map((entry, index) => {
     const timestamp = nextTimestamp();
@@ -325,6 +401,8 @@ export function installFakeBackend(seed?: {
       updatedAt: timestamp,
       paidAt: null,
       archivedAt: null,
+      invoiceId: null,
+      invoiceNumber: null,
     };
   });
   const hiddenEntries: HiddenEntry[] = (seed?.hidden ?? []).map((entry) => {
@@ -339,6 +417,70 @@ export function installFakeBackend(seed?: {
       archivedAt: null,
     };
   });
+  const customers: Customer[] = [];
+  const customerVehicles: CustomerVehicle[] = [];
+  const mergedCustomerInto = new Map<string, string>();
+  for (const entry of seed?.customers ?? []) {
+    const timestamp = nextTimestamp();
+    const customer: Customer = {
+      id: nextId("c"),
+      name: entry.name.trim(),
+      extra: entry.extra ?? "",
+      street: entry.street ?? "",
+      zip: entry.zip ?? "",
+      city: entry.city ?? "",
+      phone: entry.phone ?? "",
+      email: entry.email ?? "",
+      note: entry.note ?? "",
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      archivedAt: null,
+    };
+    customers.push(customer);
+    for (const vehicle of entry.vehicles ?? []) {
+      const vt = nextTimestamp();
+      customerVehicles.push({
+        id: nextId("cv"),
+        customerId: customer.id,
+        vehicleName: (vehicle.vehicleName ?? "").trim(),
+        licensePlate: normalizeLicensePlate(vehicle.licensePlate ?? ""),
+        vin: (vehicle.vin ?? "").replace(/\s+/g, "").toUpperCase(),
+        firstRegistration: (vehicle.firstRegistration ?? "").trim(),
+        note: (vehicle.note ?? "").trim(),
+        createdAt: vt,
+        updatedAt: vt,
+        archivedAt: null,
+      });
+    }
+  }
+  // Bestehende Werkstatt-Fahrzeuge bekannter Kunden wie in der Migration übernehmen.
+  for (const v of vehicles) {
+    const owner = customers.find(
+      (c) => c.name.toLocaleLowerCase("de-DE") === v.customerName.trim().toLocaleLowerCase("de-DE"),
+    );
+    if (!owner) continue;
+    const exists = customerVehicles.some(
+      (cv) =>
+        cv.customerId === owner.id &&
+        cv.licensePlate.toUpperCase() === v.licensePlate.toUpperCase() &&
+        cv.vehicleName.toLocaleLowerCase("de-DE") === v.vehicleName.toLocaleLowerCase("de-DE"),
+    );
+    if (!exists) {
+      const vt = nextTimestamp();
+      customerVehicles.push({
+        id: nextId("cv"),
+        customerId: owner.id,
+        vehicleName: v.vehicleName,
+        licensePlate: v.licensePlate,
+        vin: "",
+        firstRegistration: "",
+        note: "",
+        createdAt: vt,
+        updatedAt: vt,
+        archivedAt: null,
+      });
+    }
+  }
   const secretHistory: SecretHistoryEntry[] = [];
 
   const preferences: UiPreferences = {
@@ -366,6 +508,16 @@ export function installFakeBackend(seed?: {
   const callPayloads: Array<{ cmd: string; payload: Record<string, unknown> }> = [];
   const failures = new Map<string, ApiError>();
   const cancels = new Set<string>();
+  const invoices = createFakeInvoices({
+    vehicles,
+    payments,
+    customers,
+    customerVehicles,
+    nextId,
+    nextTimestamp,
+    takeCancel: (cmd) => cancels.delete(cmd),
+    settings: seed?.invoiceSettings,
+  });
   let dailyBackupHold: Promise<void> | null = null;
   const activeSessionTokens = new Set<string>();
 
@@ -564,7 +716,103 @@ export function installFakeBackend(seed?: {
     return snapshot;
   }
 
+  function mergedAliasKeys(): Set<string> {
+    const activeNames = new Set(
+      customers.filter((c) => c.archivedAt === null).map((c) => customerKey(c.name)),
+    );
+    const aliases = new Set<string>();
+    for (const [sourceId] of mergedCustomerInto) {
+      const entry = customers.find((c) => c.id === sourceId);
+      if (!entry) continue;
+      const key = customerKey(entry.name);
+      if (key !== "" && !activeNames.has(key)) aliases.add(key);
+    }
+    return aliases;
+  }
+
+  function nameKeysForCustomer(customer: Customer): Set<string> {
+    const keys = new Set<string>([customerKey(customer.name)]);
+    for (const [sourceId, targetId] of mergedCustomerInto) {
+      if (targetId !== customer.id) continue;
+      const source = customers.find((c) => c.id === sourceId);
+      if (source) keys.add(customerKey(source.name));
+    }
+    return keys;
+  }
+
+  function ensureCustomerWithVehicle(
+    customerName: string,
+    vehicleName: string,
+    licensePlate: string,
+    timestamp: string,
+  ) {
+    const trimmed = customerName.trim();
+    if (trimmed === "") return;
+    let owner = customers.find(
+      (c) => c.archivedAt === null && customerKey(c.name) === customerKey(trimmed),
+    );
+    if (!owner) {
+      owner = {
+        id: nextId("c"),
+        name: trimmed,
+        extra: "",
+        street: "",
+        zip: "",
+        city: "",
+        phone: "",
+        email: "",
+        note: "",
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        archivedAt: null,
+      };
+      customers.push(owner);
+    }
+    const vName = vehicleName.trim();
+    const vPlate = normalizeLicensePlate(licensePlate);
+    if (vName === "" && vPlate === "") return;
+    const matched = customerVehicles.find((cv) => {
+      if (cv.customerId !== owner.id || cv.archivedAt !== null) return false;
+      if (vPlate !== "" && cv.licensePlate !== "") {
+        return cv.licensePlate.toUpperCase() === vPlate.toUpperCase();
+      }
+      return (
+        vName !== "" &&
+        cv.vehicleName.toLocaleLowerCase("de-DE") === vName.toLocaleLowerCase("de-DE") &&
+        cv.licensePlate.toUpperCase() === vPlate.toUpperCase()
+      );
+    });
+    if (matched) {
+      if (matched.vehicleName === "" && vName !== "") {
+        matched.vehicleName = vName;
+        matched.updatedAt = timestamp;
+      }
+      return;
+    }
+    customerVehicles.push({
+      id: nextId("cv"),
+      customerId: owner.id,
+      vehicleName: vName,
+      licensePlate: vPlate,
+      vin: "",
+      firstRegistration: "",
+      note: "",
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      archivedAt: null,
+    });
+  }
+
+  function mergeNotes(primary: string, secondary: string): string {
+    const p = primary.trim();
+    const s = secondary.trim();
+    if (p === "") return s;
+    if (s === "" || p.toLocaleLowerCase("de-DE") === s.toLocaleLowerCase("de-DE")) return primary;
+    return `${primary}\n\n${secondary}`;
+  }
+
   function listSuggestions(): CustomerSuggestion[] {
+    const aliases = mergedAliasKeys();
     const candidates: CustomerSuggestion[] = [
       ...vehicles
         .filter((vehicle) => vehicle.customerName.trim() !== "")
@@ -584,7 +832,7 @@ export function installFakeBackend(seed?: {
           licensePlate: history.licensePlate.trim() || null,
           lastUsedAt: history.completedAt,
         })),
-    ];
+    ].filter((entry) => !aliases.has(customerKey(entry.customerName)));
     const merged = new Map<string, CustomerSuggestion>();
     for (const candidate of candidates) {
       const key = candidate.id;
@@ -597,7 +845,47 @@ export function installFakeBackend(seed?: {
         merged.set(key, candidate);
       }
     }
-    return [...merged.values()]
+    const seenCustomers = new Set<string>();
+    const seenCustomerVehicles = new Set<string>();
+    for (const entry of merged.values()) {
+      const cname = entry.customerName.toLocaleLowerCase("de-DE");
+      seenCustomers.add(cname);
+      seenCustomerVehicles.add(
+        `${cname}|${(entry.licensePlate ?? "").trim().toLowerCase()}|${(entry.vehicleName ?? "").trim().toLowerCase()}`,
+      );
+    }
+    const result = [...merged.values()];
+    for (const cv of customerVehicles) {
+      if (cv.archivedAt !== null) continue;
+      const owner = customers.find((c) => c.id === cv.customerId && c.archivedAt === null);
+      if (!owner || owner.name.trim() === "") continue;
+      const cname = owner.name.trim().toLocaleLowerCase("de-DE");
+      seenCustomers.add(cname);
+      const key = `${cname}|${cv.licensePlate.trim().toLowerCase()}|${cv.vehicleName.trim().toLowerCase()}`;
+      if (seenCustomerVehicles.has(key)) continue;
+      seenCustomerVehicles.add(key);
+      result.push({
+        id: `kfz:${cv.id}`,
+        customerName: owner.name.trim(),
+        vehicleName: cv.vehicleName || null,
+        licensePlate: cv.licensePlate || null,
+        lastUsedAt: cv.updatedAt,
+      });
+    }
+    for (const customer of customers) {
+      if (customer.archivedAt !== null || customer.name.trim() === "") continue;
+      const key = customer.name.trim().toLocaleLowerCase("de-DE");
+      if (seenCustomers.has(key)) continue;
+      seenCustomers.add(key);
+      result.push({
+        id: `kunde:${customer.id}`,
+        customerName: customer.name.trim(),
+        vehicleName: null,
+        licensePlate: null,
+        lastUsedAt: customer.updatedAt,
+      });
+    }
+    return result
       .sort(
         (a, b) =>
           b.lastUsedAt.localeCompare(a.lastUsedAt) ||
@@ -607,12 +895,93 @@ export function installFakeBackend(seed?: {
       .map((item) => ({ ...item }));
   }
 
+  function customerKey(name: string): string {
+    return name.trim().toLocaleLowerCase("de-DE");
+  }
+
+  function findCustomer(id: string, includeArchived = false): Customer {
+    const customer = customers.find((entry) => entry.id === id);
+    if (!customer || (!includeArchived && customer.archivedAt !== null)) {
+      throw notFound("Kunde nicht gefunden");
+    }
+    return customer;
+  }
+
+  function checkDuplicateCustomerName(name: string, excludeId?: string) {
+    const key = customerKey(name);
+    if (
+      customers.some(
+        (entry) =>
+          entry.archivedAt === null &&
+          entry.id !== excludeId &&
+          customerKey(entry.name) === key,
+      )
+    ) {
+      throw validationError("name", "Ein Kunde mit diesem Namen ist bereits im Verzeichnis");
+    }
+  }
+
+  function findCustomerVehicle(id: string, includeArchived = false): CustomerVehicle {
+    const vehicle = customerVehicles.find((entry) => entry.id === id);
+    if (!vehicle || (!includeArchived && vehicle.archivedAt !== null)) {
+      throw notFound("Fahrzeug nicht gefunden");
+    }
+    return vehicle;
+  }
+
+  function listCustomerSummaries(): CustomerSummary[] {
+    const invoiceList = (invoices.handle("list_invoices", {})?.result ?? []) as Array<{
+      customerName: string;
+    }>;
+    return customers
+      .filter((entry) => entry.archivedAt === null)
+      .slice()
+      .sort((a, b) => a.name.localeCompare(b.name, "de-DE") || a.id.localeCompare(b.id))
+      .map((customer) => {
+        const keys = nameKeysForCustomer(customer);
+        const vehicleCount = customerVehicles.filter(
+          (entry) => entry.customerId === customer.id && entry.archivedAt === null,
+        ).length;
+        const invoiceCount = invoiceList.filter((inv) => keys.has(customerKey(inv.customerName))).length;
+        const openCents = payments
+          .filter(
+            (p) => p.paidAt === null && p.archivedAt === null && keys.has(customerKey(p.customerName)),
+          )
+          .reduce((sum, p) => sum + p.amountCents, 0);
+        return {
+          ...customer,
+          vehicleCount,
+          invoiceCount,
+          openCents,
+        };
+      });
+  }
+
+  function getCustomerDetail(id: string): CustomerDetail {
+    const customer = findCustomer(id);
+    const keys = nameKeysForCustomer(customer);
+    const ownedVehicles = customerVehicles
+      .filter((entry) => entry.customerId === customer.id && entry.archivedAt === null)
+      .slice()
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .map((entry) => ({ ...entry }));
+    const invoiceList = (invoices.handle("list_invoices", {})?.result ?? []) as CustomerDetail["invoices"];
+    return {
+      customer: { ...customer },
+      vehicles: ownedVehicles,
+      invoices: invoiceList.filter((inv) => keys.has(customerKey(inv.customerName))),
+      openPayments: listOpenPayments().filter((p) => keys.has(customerKey(p.customerName))),
+    };
+  }
+
   function cloneSnapshot(snapshot: Snapshot): Snapshot {
     return {
       createdAt: snapshot.createdAt,
       vehicles: snapshot.vehicles.map((item) => ({ ...item })),
       vehicleHistory: snapshot.vehicleHistory.map((item) => ({ ...item })),
       payments: snapshot.payments.map((item) => ({ ...item })),
+      customers: snapshot.customers.map((item) => ({ ...item })),
+      customerVehicles: snapshot.customerVehicles.map((item) => ({ ...item })),
       hiddenEntries: snapshot.hiddenEntries.map((item) => ({ ...item })),
       secretHistory: snapshot.secretHistory.map((item) => ({ ...item })),
       preferences: {
@@ -621,6 +990,7 @@ export function installFakeBackend(seed?: {
         vehicleColumnOrder: [...snapshot.preferences.vehicleColumnOrder],
         vehicleHiddenColumns: [...snapshot.preferences.vehicleHiddenColumns],
       },
+      invoices: JSON.parse(JSON.stringify(snapshot.invoices)) as unknown,
     };
   }
 
@@ -630,9 +1000,12 @@ export function installFakeBackend(seed?: {
       vehicles,
       vehicleHistory,
       payments,
+      customers,
+      customerVehicles,
       hiddenEntries,
       secretHistory,
       preferences,
+      invoices: invoices.snapshot(),
     });
   }
 
@@ -641,12 +1014,15 @@ export function installFakeBackend(seed?: {
     vehicles.splice(0, vehicles.length, ...copy.vehicles);
     vehicleHistory.splice(0, vehicleHistory.length, ...copy.vehicleHistory);
     payments.splice(0, payments.length, ...copy.payments);
+    customers.splice(0, customers.length, ...copy.customers);
+    customerVehicles.splice(0, customerVehicles.length, ...copy.customerVehicles);
     hiddenEntries.splice(0, hiddenEntries.length, ...copy.hiddenEntries);
     secretHistory.splice(0, secretHistory.length, ...copy.secretHistory);
     preferences.paymentsPanelCollapsed = copy.preferences.paymentsPanelCollapsed;
     preferences.paymentsPanelHeight = copy.preferences.paymentsPanelHeight;
     preferences.vehicleColumnOrder = copy.preferences.vehicleColumnOrder;
     preferences.vehicleHiddenColumns = copy.preferences.vehicleHiddenColumns;
+    invoices.restore(copy.invoices);
   }
 
   mockIPC((cmd, payload) => {
@@ -690,11 +1066,19 @@ export function installFakeBackend(seed?: {
         };
         vehicles.push(vehicle);
         if (vehicle.isDone) ensureVehicleHistory(vehicle, timestamp);
+        ensureCustomerWithVehicle(customerName, vehicleName, licensePlate, timestamp);
         return { ...vehicle };
       }
       case "update_vehicle": {
         const vehicle = findVehicle(String(args.id));
+        const previousCustomer = vehicle.customerName;
+        const previousVehicle = vehicle.vehicleName;
+        const previousPlate = vehicle.licensePlate;
         const patch = args.patch as Record<string, string | undefined>;
+        const syncCustomer =
+          patch.customerName !== undefined ||
+          patch.vehicleName !== undefined ||
+          patch.licensePlate !== undefined;
         const customerName = (patch.customerName ?? vehicle.customerName).trim();
         const vehicleName = (patch.vehicleName ?? vehicle.vehicleName).trim();
         const licensePlate =
@@ -703,13 +1087,50 @@ export function installFakeBackend(seed?: {
             : normalizeLicensePlate(patch.licensePlate);
         const note = (patch.note ?? vehicle.note).trim();
         validateVehicleText(customerName, vehicleName, licensePlate);
+        const timestamp = nextTimestamp();
         Object.assign(vehicle, {
           customerName,
           vehicleName,
           licensePlate,
           note,
-          updatedAt: nextTimestamp(),
+          updatedAt: timestamp,
         });
+        if (syncCustomer) {
+          const sameCustomer = customerKey(previousCustomer) === customerKey(customerName);
+          const owner = sameCustomer
+            ? customers.find((c) => c.archivedAt === null && customerKey(c.name) === customerKey(customerName))
+            : undefined;
+          let updatedInPlace = false;
+          if (owner) {
+            const oldEntry = customerVehicles.find(
+              (cv) =>
+                cv.customerId === owner.id &&
+                cv.archivedAt === null &&
+                cv.vin === "" &&
+                cv.firstRegistration === "" &&
+                cv.note === "" &&
+                cv.vehicleName.toLocaleLowerCase("de-DE") === previousVehicle.toLocaleLowerCase("de-DE") &&
+                cv.licensePlate.toUpperCase() === previousPlate.toUpperCase(),
+            );
+            const otherUsesOld = vehicles.some(
+              (v) =>
+                v.id !== vehicle.id &&
+                v.archivedAt === null &&
+                customerKey(v.customerName) === customerKey(previousCustomer) &&
+                v.vehicleName.toLocaleLowerCase("de-DE") === previousVehicle.toLocaleLowerCase("de-DE") &&
+                v.licensePlate.toUpperCase() === previousPlate.toUpperCase(),
+            );
+            if (oldEntry && !otherUsesOld) {
+              oldEntry.vehicleName = vehicleName;
+              oldEntry.licensePlate = licensePlate;
+              oldEntry.updatedAt = timestamp;
+              updatedInPlace = true;
+            }
+          }
+          if (!updatedInPlace) {
+            ensureCustomerWithVehicle(customerName, vehicleName, licensePlate, timestamp);
+          }
+        }
         return { ...vehicle };
       }
       case "update_vehicle_status": {
@@ -857,6 +1278,8 @@ export function installFakeBackend(seed?: {
           updatedAt: timestamp,
           paidAt: null,
           archivedAt: null,
+          invoiceId: null,
+          invoiceNumber: null,
         };
         payments.push(payment);
         return { ...payment };
@@ -864,6 +1287,26 @@ export function installFakeBackend(seed?: {
       case "update_payment": {
         const payment = findPayment(String(args.id));
         const patch = args.patch as Record<string, unknown>;
+        // Gehört der Betrag zu einer gestellten Rechnung, lässt sich nur die Notiz ändern.
+        if (payment.invoiceNumber !== null) {
+          const changesAmount =
+            patch.amountCents !== undefined && Number(patch.amountCents) !== payment.amountCents;
+          const changesCustomer =
+            patch.customerName !== undefined &&
+            String(patch.customerName).trim() !== payment.customerName;
+          const changesVehicle =
+            Object.prototype.hasOwnProperty.call(patch, "vehicleId") &&
+            patch.vehicleId !== payment.vehicleId;
+          if (changesAmount || changesCustomer || changesVehicle) {
+            throw validationError(
+              changesAmount ? "amountCents" : "customerName",
+              `Gehört zur Rechnung ${payment.invoiceNumber}. Zum Ändern die Rechnung stornieren.`,
+            );
+          }
+          payment.note = String(patch.note ?? payment.note).trim();
+          payment.updatedAt = nextTimestamp();
+          return { ...payment };
+        }
         const customerName = String(patch.customerName ?? payment.customerName).trim();
         const amountCents = Number(patch.amountCents ?? payment.amountCents);
         const note = String(patch.note ?? payment.note).trim();
@@ -1133,8 +1576,292 @@ export function installFakeBackend(seed?: {
         google.needsReconnect = false;
         return googleStatus();
       }
-      default:
+      case "list_customers":
+        return listCustomerSummaries();
+      case "get_customer":
+        return getCustomerDetail(String(args.id ?? ""));
+      case "create_customer": {
+        const input = (args.input ?? {}) as Partial<CustomerInput>;
+        const name = String(input.name ?? "").trim();
+        if (name === "") throw validationError("name", "Name darf nicht leer sein");
+        checkDuplicateCustomerName(name);
+        const timestamp = nextTimestamp();
+        const created: Customer = {
+          id: nextId("c"),
+          name,
+          extra: String(input.extra ?? "").trim(),
+          street: String(input.street ?? "").trim(),
+          zip: String(input.zip ?? "").trim(),
+          city: String(input.city ?? "").trim(),
+          phone: String(input.phone ?? "").trim(),
+          email: String(input.email ?? "").trim(),
+          note: String(input.note ?? "").trim(),
+          createdAt: timestamp,
+          updatedAt: timestamp,
+          archivedAt: null,
+        };
+        customers.push(created);
+        return { ...created };
+      }
+      case "update_customer": {
+        const existing = findCustomer(String(args.id ?? ""));
+        const input = (args.input ?? {}) as Partial<CustomerInput>;
+        const name = String(input.name ?? "").trim();
+        if (name === "") throw validationError("name", "Name darf nicht leer sein");
+        checkDuplicateCustomerName(name, existing.id);
+        existing.name = name;
+        existing.extra = String(input.extra ?? "").trim();
+        existing.street = String(input.street ?? "").trim();
+        existing.zip = String(input.zip ?? "").trim();
+        existing.city = String(input.city ?? "").trim();
+        existing.phone = String(input.phone ?? "").trim();
+        existing.email = String(input.email ?? "").trim();
+        existing.note = String(input.note ?? "").trim();
+        existing.updatedAt = nextTimestamp();
+        return { ...existing };
+      }
+      case "archive_customer": {
+        const existing = findCustomer(String(args.id ?? ""));
+        existing.archivedAt = nextTimestamp();
+        existing.updatedAt = existing.archivedAt;
+        return null;
+      }
+      case "restore_customer": {
+        const existing = findCustomer(String(args.id ?? ""), true);
+        if (mergedCustomerInto.has(existing.id)) {
+          throw validationError(
+            "id",
+            "Ein zusammengeführter Kunde lässt sich nicht einzeln wiederherstellen",
+          );
+        }
+        if (existing.archivedAt !== null) {
+          checkDuplicateCustomerName(existing.name, existing.id);
+          existing.archivedAt = null;
+          existing.updatedAt = nextTimestamp();
+        }
+        return { ...existing };
+      }
+      case "merge_customers": {
+        const targetId = String(args.targetId ?? "");
+        const sourceId = String(args.sourceId ?? "");
+        if (targetId === sourceId) {
+          throw validationError(
+            "sourceId",
+            "Ein Kunde kann nicht mit sich selbst zusammengeführt werden",
+          );
+        }
+        const target = findCustomer(targetId);
+        const source = findCustomer(sourceId);
+        const timestamp = nextTimestamp();
+
+        if (target.extra === "") target.extra = source.extra;
+        if (target.street === "") target.street = source.street;
+        if (target.zip === "") target.zip = source.zip;
+        if (target.city === "") target.city = source.city;
+        if (target.phone === "") target.phone = source.phone;
+        if (target.email === "") target.email = source.email;
+        target.note = mergeNotes(target.note, source.note);
+        target.updatedAt = timestamp;
+
+        const targetVehicles = customerVehicles.filter(
+          (cv) => cv.customerId === target.id && cv.archivedAt === null,
+        );
+        const sourceVehicles = customerVehicles.filter(
+          (cv) => cv.customerId === source.id && cv.archivedAt === null,
+        );
+        for (const sv of sourceVehicles) {
+          const match = targetVehicles.find((tv) => {
+            if (sv.licensePlate !== "" && tv.licensePlate !== "") {
+              return tv.licensePlate.toUpperCase() === sv.licensePlate.toUpperCase();
+            }
+            return (
+              sv.vehicleName !== "" &&
+              tv.vehicleName.toLocaleLowerCase("de-DE") === sv.vehicleName.toLocaleLowerCase("de-DE") &&
+              tv.licensePlate.toUpperCase() === sv.licensePlate.toUpperCase()
+            );
+          });
+          if (match) {
+            if (match.vehicleName === "") match.vehicleName = sv.vehicleName;
+            if (match.vin === "") match.vin = sv.vin;
+            if (match.firstRegistration === "") match.firstRegistration = sv.firstRegistration;
+            match.note = mergeNotes(match.note, sv.note);
+            match.updatedAt = timestamp;
+            sv.archivedAt = timestamp;
+            sv.updatedAt = timestamp;
+          } else {
+            sv.customerId = target.id;
+            sv.updatedAt = timestamp;
+            targetVehicles.push(sv);
+          }
+        }
+
+        const sourceKeys = nameKeysForCustomer(source);
+        for (const v of vehicles) {
+          if (sourceKeys.has(customerKey(v.customerName))) {
+            v.customerName = target.name;
+            v.updatedAt = timestamp;
+          }
+        }
+        for (const p of payments) {
+          if (p.paidAt === null && p.archivedAt === null && sourceKeys.has(customerKey(p.customerName))) {
+            p.customerName = target.name;
+            p.updatedAt = timestamp;
+          }
+        }
+        for (const inv of invoices.list) {
+          if (
+            inv.summary.status === "draft" &&
+            !inv.discarded &&
+            sourceKeys.has(customerKey(inv.summary.customerName))
+          ) {
+            inv.doc.recipient.name = target.name;
+            inv.summary.customerName = target.name;
+            inv.summary.updatedAt = timestamp;
+          }
+        }
+
+        for (const [prevSource, prevTarget] of mergedCustomerInto) {
+          if (prevTarget === source.id) mergedCustomerInto.set(prevSource, target.id);
+        }
+        mergedCustomerInto.set(source.id, target.id);
+        source.archivedAt = timestamp;
+        source.updatedAt = timestamp;
+
+        return getCustomerDetail(target.id);
+      }
+      case "create_customer_vehicle": {
+        const customer = findCustomer(String(args.customerId ?? ""));
+        const input = (args.input ?? {}) as Partial<CustomerVehicleInput>;
+        const vehicleName = String(input.vehicleName ?? "").trim();
+        const licensePlate = normalizeLicensePlate(String(input.licensePlate ?? ""));
+        if (vehicleName === "" && licensePlate === "") {
+          throw validationError("vehicleName", "Fahrzeug oder Kennzeichen angeben");
+        }
+        const timestamp = nextTimestamp();
+        const created: CustomerVehicle = {
+          id: nextId("cv"),
+          customerId: customer.id,
+          vehicleName,
+          licensePlate,
+          vin: String(input.vin ?? "").replace(/\s+/g, "").toUpperCase(),
+          firstRegistration: String(input.firstRegistration ?? "").trim(),
+          note: String(input.note ?? "").trim(),
+          createdAt: timestamp,
+          updatedAt: timestamp,
+          archivedAt: null,
+        };
+        customerVehicles.push(created);
+        return { ...created };
+      }
+      case "update_customer_vehicle": {
+        const existing = findCustomerVehicle(String(args.id ?? ""));
+        const input = (args.input ?? {}) as Partial<CustomerVehicleInput>;
+        const vehicleName = String(input.vehicleName ?? "").trim();
+        const licensePlate = normalizeLicensePlate(String(input.licensePlate ?? ""));
+        if (vehicleName === "" && licensePlate === "") {
+          throw validationError("vehicleName", "Fahrzeug oder Kennzeichen angeben");
+        }
+        existing.vehicleName = vehicleName;
+        existing.licensePlate = licensePlate;
+        existing.vin = String(input.vin ?? "").replace(/\s+/g, "").toUpperCase();
+        existing.firstRegistration = String(input.firstRegistration ?? "").trim();
+        existing.note = String(input.note ?? "").trim();
+        existing.updatedAt = nextTimestamp();
+        return { ...existing };
+      }
+      case "archive_customer_vehicle": {
+        const existing = findCustomerVehicle(String(args.id ?? ""));
+        existing.archivedAt = nextTimestamp();
+        existing.updatedAt = existing.archivedAt;
+        return null;
+      }
+      case "restore_customer_vehicle": {
+        const existing = findCustomerVehicle(String(args.id ?? ""), true);
+        if (existing.archivedAt !== null) {
+          existing.archivedAt = null;
+          existing.updatedAt = nextTimestamp();
+        }
+        return { ...existing };
+      }
+      case "list_customer_vehicles_by_name": {
+        const key = customerKey(String(args.customerName ?? ""));
+        const owner = customers.find(
+          (entry) => entry.archivedAt === null && customerKey(entry.name) === key,
+        );
+        if (!owner) return [];
+        return customerVehicles
+          .filter((entry) => entry.customerId === owner.id && entry.archivedAt === null)
+          .slice()
+          .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+          .map((entry) => ({ ...entry }));
+      }
+      case "get_scanner_status":
+        return scannerStatus();
+      case "save_mistral_api_key": {
+        const key = String(args.apiKey ?? "").trim();
+        if (key === "") {
+          throw validationError("apiKey", "Bitte einen Mistral API-Key eingeben.");
+        }
+        scanner.apiKeyConfigured = true;
+        return scannerStatus();
+      }
+      case "clear_mistral_api_key":
+        scanner.apiKeyConfigured = false;
+        return scannerStatus();
+      case "test_mistral_api_key":
+        if (!scanner.apiKeyConfigured) {
+          throw {
+            code: "scanner",
+            message:
+              "Kein Mistral API-Key eingerichtet. Bitte hinterlege ihn zuerst in den Einstellungen.",
+          } satisfies ApiError;
+        }
+        return null;
+      case "start_phone_scan": {
+        if (!scanner.apiKeyConfigured) {
+          throw {
+            code: "scanner",
+            message:
+              "Kein Mistral API-Key eingerichtet. Bitte hinterlege ihn zuerst in den Einstellungen.",
+          } satisfies ApiError;
+        }
+        const sessionId = `scan-${++scanSessionCounter}`;
+        activeScanSessionId = sessionId;
+        return {
+          sessionId,
+          url: `http://192.168.178.42:54321/s/${sessionId}`,
+          qrSvgDataUrl: "data:image/svg+xml;base64,PHN2Zy8+",
+          expiresInSecs: 300,
+        };
+      }
+      case "poll_phone_scan": {
+        const sessionId = String(args.sessionId ?? "");
+        if (sessionId !== activeScanSessionId) {
+          return { state: "cancelled" } satisfies ScanPollStatus;
+        }
+        return scanner.pollQueue.shift() ?? ({ state: "waiting" } satisfies ScanPollStatus);
+      }
+      case "cancel_phone_scan": {
+        const sessionId = String(args.sessionId ?? "");
+        scanner.cancelledSessions.push(sessionId);
+        if (activeScanSessionId === sessionId) activeScanSessionId = null;
+        return null;
+      }
+      case "scan_registration_file": {
+        if (!scanner.apiKeyConfigured) {
+          throw {
+            code: "scanner",
+            message:
+              "Kein Mistral API-Key eingerichtet. Bitte hinterlege ihn zuerst in den Einstellungen.",
+          } satisfies ApiError;
+        }
+        return scanner.fileResult === null ? null : { ...scanner.fileResult };
+      }
+      default: {
+        const handled = invoices.handle(cmd, args);
+        if (handled !== undefined) return handled.result;
         throw notFound(`Unbekannter Command: ${cmd}`);
+      }
     }
   });
 
@@ -1142,6 +1869,8 @@ export function installFakeBackend(seed?: {
     vehicles,
     vehicleHistory,
     payments,
+    customers,
+    customerVehicles,
     hiddenEntries,
     secretHistory,
     preferences,
@@ -1165,6 +1894,8 @@ export function installFakeBackend(seed?: {
       return release;
     },
     google,
+    scanner,
+    invoices,
     finishGoogleConnect: (result) => {
       const pending = pendingGoogleConnect;
       pendingGoogleConnect = null;

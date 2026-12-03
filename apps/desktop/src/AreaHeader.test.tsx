@@ -95,30 +95,30 @@ describe("Kopfzeile pro Bereich", () => {
     const areas: readonly Area[] = [
       ...AREAS,
       {
-        id: "customers",
-        label: "Kunden",
+        id: "parts",
+        label: "Teilelager",
         icon: <span aria-hidden="true" />,
         Page: () => (
           <>
             <HeaderActions>
-              <button type="button">Neuer Kunde</button>
+              <button type="button">Neues Teil</button>
             </HeaderActions>
-            <p>Kundenseite</p>
+            <p>Teileseite</p>
           </>
         ),
       },
     ];
     const { nav, header } = await renderApp(areas);
-    expect(within(header).queryByRole("button", { name: "Neuer Kunde" })).not.toBeInTheDocument();
+    expect(within(header).queryByRole("button", { name: "Neues Teil" })).not.toBeInTheDocument();
 
-    await user.click(within(nav).getByRole("button", { name: "Kunden" }));
-    expect(screen.getByText("Kundenseite")).toBeInTheDocument();
-    expect(within(header).getByRole("button", { name: "Neuer Kunde" })).toBeInTheDocument();
+    await user.click(within(nav).getByRole("button", { name: "Teilelager" }));
+    expect(screen.getByText("Teileseite")).toBeInTheDocument();
+    expect(within(header).getByRole("button", { name: "Neues Teil" })).toBeInTheDocument();
     expect(within(header).queryByRole("searchbox")).not.toBeInTheDocument();
     expect(within(header).queryByRole("button", { name: "+ Fahrzeug" })).not.toBeInTheDocument();
 
     await user.click(within(nav).getByRole("button", { name: "Fahrzeuge" }));
-    expect(within(header).queryByRole("button", { name: "Neuer Kunde" })).not.toBeInTheDocument();
+    expect(within(header).queryByRole("button", { name: "Neues Teil" })).not.toBeInTheDocument();
   });
 
   it("fokussiert mit Strg+F die Suche des aktiven Bereichs", async () => {

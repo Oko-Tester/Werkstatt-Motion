@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Fahrzeugschein scannen – Werkstatt Motion</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100dvh;
+      background: #f4f6f9;
+      color: #1a202c;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .card {
+      width: 100%;
+      max-width: 440px;
+      background: #ffffff;
+      border-radius: 16px;
+      padding: 24px 20px;
+      box-shadow: 0 8px 28px rgba(15, 23, 42, 0.08);
+      text-align: center;
+    }
+    .brand {
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: #2b6cb0;
+      margin: 0 0 8px;
+    }
+    h1 {
+      font-size: 22px;
+      line-height: 1.25;
+      margin: 0 0 10px;
+    }
+    .hint {
+      font-size: 15px;
+      line-height: 1.45;
+      color: #4a5568;
+      margin: 0 0 22px;
+    }
+    .capture-label {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      width: 100%;
+      min-height: 54px;
+      padding: 14px 20px;
+      border-radius: 12px;
+      background: #2b6cb0;
+      color: #ffffff;
+      font-size: 17px;
+      font-weight: 600;
+      cursor: pointer;
+      border: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .capture-label.is-disabled {
+      opacity: 0.6;
+      pointer-events: none;
+    }
+    input[type="file"] {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      opacity: 0;
+      overflow: hidden;
+    }
+    .preview {
+      display: none;
+      width: 100%;
+      max-height: 240px;
+      object-fit: contain;
+      border-radius: 10px;
+      margin-top: 18px;
+      background: #edf2f7;
+    }
+    .preview.is-visible { display: block; }
+    .status {
+      margin: 18px 0 0;
+      padding: 12px 14px;
+      border-radius: 10px;
+      font-size: 15px;
+      line-height: 1.4;
+      display: none;
+    }
+    .status.is-visible { display: block; }
+    .status.is-info { background: #ebf8ff; color: #2b6cb0; }
+    .status.is-ok { background: #f0fff4; color: #22543d; font-weight: 600; }
+    .status.is-error { background: #fff5f5; color: #c53030; }
+    .tips {
+      margin: 20px 0 0;
+      padding: 0;
+      list-style: none;
+      text-align: left;
+      font-size: 13px;
+      color: #64748b;
+    }
+    .tips li {
+      padding: 3px 0;
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <p class="brand">Werkstatt Motion</p>
+    <h1>Fahrzeugschein fotografieren</h1>
+    <p class="hint">
+      Leg den Fahrzeugschein flach hin und achte auf gute Beleuchtung, damit alle Felder (A–E und C.1) gut lesbar sind.
+    </p>
+
+    <label id="btn" class="capture-label" for="photo">
+      <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
+        <circle cx="12" cy="13" r="3" />
+      </svg>
+      <span id="btn-text">Kamera öffnen</span>
+    </label>
+    <input id="photo" type="file" accept="image/*" capture="environment" />
+
+    <img id="preview" class="preview" alt="Aufgenommener Fahrzeugschein" />
+    <p id="status" class="status" role="status" aria-live="polite"></p>
+
+    <ul class="tips">
+      <li>• Das Foto wird nur über dein lokales WLAN an deinen PC geschickt.</li>
+      <li>• Standort- und Kameradaten (EXIF) werden vorher entfernt.</li>
+    </ul>
+  </main>
+
+  <script>
+    (function () {
+      var input = document.getElementById("photo");
+      var btn = document.getElementById("btn");
+      var btnText = document.getElementById("btn-text");
+      var preview = document.getElementById("preview");
+      var statusEl = document.getElementById("status");
+      var MAX_SIDE = 2000;
+      var JPEG_QUALITY = 0.85;
+      var uploadUrl = window.location.pathname.replace(/\/$/, "") + "/upload";
+
+      function setStatus(kind, text) {
+        statusEl.className = "status is-visible is-" + kind;
+        statusEl.textContent = text;
+      }
+
+      function compressImage(file) {
+        return new Promise(function (resolve) {
+          var objectUrl = URL.createObjectURL(file);
+          var img = new Image();
+          img.onload = function () {
+            try {
+              var w = img.naturalWidth || img.width;
+              var h = img.naturalHeight || img.height;
+              if (!w || !h) {
+                URL.revokeObjectURL(objectUrl);
+                resolve(file);
+                return;
+              }
+              var scale = Math.min(1, MAX_SIDE / Math.max(w, h));
+              var targetW = Math.max(1, Math.round(w * scale));
+              var targetH = Math.max(1, Math.round(h * scale));
+              var canvas = document.createElement("canvas");
+              canvas.width = targetW;
+              canvas.height = targetH;
+              var ctx = canvas.getContext("2d");
+              if (!ctx) {
+                URL.revokeObjectURL(objectUrl);
+                resolve(file);
+                return;
+              }
+              ctx.drawImage(img, 0, 0, targetW, targetH);
+              canvas.toBlob(
+                function (blob) {
+                  URL.revokeObjectURL(objectUrl);
+                  resolve(blob || file);
+                },
+                "image/jpeg",
+                JPEG_QUALITY
+              );
+            } catch (_) {
+              URL.revokeObjectURL(objectUrl);
+              resolve(file);
+            }
+          };
+          img.onerror = function () {
+            URL.revokeObjectURL(objectUrl);
+            resolve(file);
+          };
+          img.src = objectUrl;
+        });
+      }
+
+      input.addEventListener("change", function () {
+        var file = input.files && input.files[0];
+        if (!file) return;
+
+        btn.classList.add("is-disabled");
+        btnText.textContent = "Wird übertragen …";
+        setStatus("info", "Foto wird vorbereitet und an deinen PC übertragen …");
+
+        var previewUrl = URL.createObjectURL(file);
+        preview.src = previewUrl;
+        preview.classList.add("is-visible");
+
+        compressImage(file)
+          .then(function (payload) {
+            return fetch(uploadUrl, {
+              method: "POST",
+              headers: { "Content-Type": payload.type || "image/jpeg" },
+              body: payload
+            });
+          })
+          .then(function (res) {
+            if (res.ok) {
+              btnText.textContent = "Übertragen ✓";
+              setStatus(
+                "ok",
+                "Foto übertragen! Du kannst die Daten jetzt in Werkstatt Motion am PC prüfen und übernehmen."
+              );
+              return;
+            }
+            return res.text().then(function (msg) {
+              throw new Error(msg || "Übertragung fehlgeschlagen (Status " + res.status + ").");
+            });
+          })
+          .catch(function (err) {
+            btn.classList.remove("is-disabled");
+            btnText.textContent = "Erneut versuchen";
+            input.value = "";
+            setStatus(
+              "error",
+              (err && err.message) ||
+                "Das Foto konnte nicht übertragen werden. Bitte QR-Code am PC neu öffnen."
+            );
+          });
+      });
+    })();
+  </script>
+</body>
+</html>

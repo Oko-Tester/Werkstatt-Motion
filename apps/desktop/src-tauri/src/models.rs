@@ -134,6 +134,10 @@ pub struct Payment {
     pub updated_at: String,
     pub paid_at: Option<String>,
     pub archived_at: Option<String>,
+    /// Gestellte Rechnung, zu der dieser Betrag gehört. Kunde und Betrag kommen
+    /// dann aus der Rechnung und lassen sich hier nicht ändern.
+    pub invoice_id: Option<String>,
+    pub invoice_number: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
