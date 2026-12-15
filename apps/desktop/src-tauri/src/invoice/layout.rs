@@ -14,7 +14,7 @@ use super::image::{self, ImageKind};
 use super::model::{
     InvoiceDoc, InvoiceItem, InvoiceKind, InvoiceSettings, LogoAsset, PaymentMethod, TaxMode,
 };
-use super::reports::{VehicleReportDoc, DEFAULT_REPORT_TITLE};
+use super::reports::{ReportPhotoAsset, Roadworthiness, VehicleReportDoc, DEFAULT_REPORT_TITLE};
 use super::store::{format_iban, is_blank_item};
 
 /// Stand des Satzes. Ändert sich das Aussehen einer Rechnung, zählt diese Zahl hoch.
@@ -83,6 +83,14 @@ pub enum Op {
         width: f32,
         height: f32,
     },
+    /// Eingebettetes Bild aus `Document.images[index]` (z. B. Foto-Anlage).
+    Image {
+        index: usize,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -100,11 +108,12 @@ pub struct LogoImage {
     pub components: u8,
 }
 
-/// Eine fertig gesetzte Rechnung.
+/// Eine fertig gesetzte Rechnung oder ein Fahrzeugbericht.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Document {
     pub pages: Vec<Page>,
     pub logo: Option<LogoImage>,
+    pub images: Vec<LogoImage>,
     pub title: String,
     pub author: String,
     /// Zeitpunkt des Stellens (`…Z`); ohne ihn trägt das PDF kein Datum.
@@ -134,6 +143,7 @@ pub struct ReportRenderSource {
     pub doc: VehicleReportDoc,
     pub issuer: InvoiceSettings,
     pub logo: Option<LogoAsset>,
+    pub photos: Vec<ReportPhotoAsset>,
     pub updated_at: Option<String>,
 }
 
@@ -1214,6 +1224,7 @@ pub fn layout(src: &RenderSource) -> Document {
     Document {
         pages: builder.finish(),
         logo,
+        images: Vec::new(),
         title,
         author: src.issuer.company_name.clone(),
         created_at: src.issued_at.clone(),
@@ -1341,24 +1352,262 @@ pub fn layout_report(src: &ReportRenderSource) -> Document {
     // Fahrzeugzeile (Marke/Modell, Kennzeichen, FIN, Erstzulassung, km-Stand).
     builder.vehicle_strip();
 
-    // Freier Berichtstext – bei Bedarf automatisch auf Folgeseiten umgebrochen.
+    let header_text = ellipsize(
+        &join_nonempty(&[&report_title, &src.doc.recipient.name], " · "),
+        FontId::Regular,
+        SMALL,
+        content_width(),
+    );
+    let ensure_report_space = |builder: &mut Builder<'_>, height: f32| {
+        if builder.y + height > content_bottom() {
+            builder.pages.push(Page::default());
+            builder.text(left(), mm(15.0), SMALL, FontId::Regular, MUTED, &header_text);
+            builder.line(left(), mm(18.0), right(), mm(18.0), 0.5, RULE);
+            builder.y = mm(25.0);
+        }
+    };
+
+    // Freier Berichtstext mit sauberem Satz für nummerierte Überschriften („1. …“)
+    // und eingerückte Aufzählungen („- …“ / „• …“).
+    let mut had_body_content = false;
     if !src.doc.body.is_empty() {
-        let header_text = ellipsize(
-            &join_nonempty(&[&report_title, &src.doc.recipient.name], " · "),
+        let bullet_x = left() + mm(1.2);
+        let bullet_text_x = left() + mm(4.8);
+        let bullet_width = content_width() - mm(4.8);
+        let heading_size = 10.0;
+        let heading_leading = 14.0;
+
+        for raw_line in src.doc.body.split('\n') {
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty() {
+                if had_body_content && builder.y + BODY_LEADING * 0.65 <= content_bottom() {
+                    builder.y += BODY_LEADING * 0.65;
+                }
+                continue;
+            }
+
+            if let Some(heading_text) = report_heading_text(trimmed) {
+                let wrapped = wrap(heading_text, FontId::Bold, heading_size, content_width());
+                let top_gap = if had_body_content { mm(3.0) } else { 0.0 };
+                let block_height =
+                    top_gap + wrapped.len() as f32 * heading_leading + BODY_LEADING * 1.5;
+                if builder.y + block_height > content_bottom() {
+                    ensure_report_space(&mut builder, block_height);
+                } else {
+                    builder.y += top_gap;
+                }
+                for line in wrapped {
+                    ensure_report_space(&mut builder, heading_leading);
+                    let baseline = builder.y + heading_size * 0.86;
+                    builder.text(left(), baseline, heading_size, FontId::Bold, INK, &line);
+                    builder.y += heading_leading;
+                }
+                builder.y += 1.5;
+                had_body_content = true;
+                continue;
+            }
+
+            if let Some(item_text) = strip_report_bullet(trimmed) {
+                let wrapped = wrap(item_text, FontId::Regular, BODY, bullet_width);
+                for (index, line) in wrapped.into_iter().enumerate() {
+                    ensure_report_space(&mut builder, BODY_LEADING);
+                    let baseline = builder.y + BODY * 0.86;
+                    if index == 0 {
+                        builder.text(bullet_x, baseline, BODY, FontId::Bold, MUTED, "•");
+                    }
+                    builder.text(bullet_text_x, baseline, BODY, FontId::Regular, INK, &line);
+                    builder.y += BODY_LEADING;
+                }
+                had_body_content = true;
+                continue;
+            }
+
+            for line in wrap(trimmed, FontId::Regular, BODY, content_width()) {
+                ensure_report_space(&mut builder, BODY_LEADING);
+                let baseline = builder.y + BODY * 0.86;
+                builder.text(left(), baseline, BODY, FontId::Regular, INK, &line);
+                builder.y += BODY_LEADING;
+            }
+            had_body_content = true;
+        }
+    }
+
+    // Optionaler Hinweis-Kasten zur Fahrbereitschaft (untrennbar).
+    if let Some((bar_color, bg_color, label, note)) = roadworthiness_callout(src.doc.roadworthiness)
+    {
+        let padding_x = mm(3.8);
+        let padding_y = mm(3.0);
+        let text_x = left() + 2.2 + padding_x;
+        let text_w = content_width() - 2.2 - 2.0 * padding_x;
+        let note_lines = wrap(note, FontId::Bold, BODY, text_w);
+        let box_height = padding_y + 11.0 + note_lines.len() as f32 * BODY_LEADING + padding_y;
+        let top_gap = if had_body_content { mm(5.0) } else { 0.0 };
+        if builder.y + top_gap + box_height > content_bottom() {
+            ensure_report_space(&mut builder, box_height);
+        } else {
+            builder.y += top_gap;
+        }
+        let top = builder.y;
+        builder.rect(left(), top, content_width(), box_height, bg_color);
+        builder.rect(left(), top, 2.2, box_height, bar_color);
+        builder.text(text_x, top + padding_y + 6.0, 6.4, FontId::Bold, bar_color, label);
+        let mut baseline = top + padding_y + 18.5;
+        for line in note_lines {
+            builder.text(text_x, baseline, BODY, FontId::Bold, INK, &line);
+            baseline += BODY_LEADING;
+        }
+        builder.y = top + box_height;
+        had_body_content = true;
+    }
+
+    // Fester, untrennbarer Unterschrifts- und Stempelblock am Ende des Berichts.
+    if src.doc.show_signature {
+        let place_and_date = if issuer.city.is_empty() {
+            dates::german(&src.doc.report_date)
+        } else {
+            format!("{}, den {}", issuer.city, dates::german(&src.doc.report_date))
+        };
+        let signer = if !src.doc.examiner.trim().is_empty() {
+            src.doc.examiner.trim().to_string()
+        } else {
+            join_nonempty(&[&issuer.company_name, &issuer.company_extra], " · ")
+        };
+        let line_width = mm(78.0);
+        let signature_space = mm(17.0);
+        let block_height = 13.0 + signature_space + if signer.is_empty() { 14.0 } else { 24.0 };
+        let top_gap = if had_body_content { mm(8.0) } else { mm(2.0) };
+        if builder.y + top_gap + block_height > content_bottom() {
+            ensure_report_space(&mut builder, block_height);
+        } else {
+            builder.y += top_gap;
+        }
+        let place_baseline = builder.y + BODY * 0.86;
+        builder.text(left(), place_baseline, BODY, FontId::Regular, INK, &place_and_date);
+        let rule_y = place_baseline + signature_space;
+        builder.line(left(), rule_y, left() + line_width, rule_y, 0.6, MARK);
+        let mut caption_y = rule_y + 10.5;
+        if !signer.is_empty() {
+            let signer_text = ellipsize(&signer, FontId::Bold, SMALL, content_width());
+            builder.text(left(), caption_y, SMALL, FontId::Bold, INK, &signer_text);
+            caption_y += 10.0;
+        }
+        builder.text(
+            left(),
+            caption_y,
+            TINY,
+            FontId::Regular,
+            MUTED,
+            "(Unterschrift / Firmenstempel)",
+        );
+        builder.y = caption_y + 4.0;
+    }
+
+    // Foto-Anlage: je bis zu zwei Fotos sauber gerahmt mit Nummer & Bildunterschrift pro Seite.
+    let mut embedded_images: Vec<LogoImage> = Vec::new();
+    let mut photo_captions: Vec<&str> = Vec::new();
+    for photo in &src.photos {
+        if let Ok(info) = image::inspect_photo(&photo.data) {
+            embedded_images.push(LogoImage {
+                kind: info.kind,
+                data: photo.data.clone(),
+                pixel_width: info.width,
+                pixel_height: info.height,
+                components: info.components,
+            });
+            photo_captions.push(photo.caption.as_str());
+        }
+    }
+
+    if !embedded_images.is_empty() {
+        let photo_header = ellipsize(
+            &join_nonempty(&[&report_title, "Foto-Anlage", &src.doc.recipient.name], " · "),
             FontId::Regular,
             SMALL,
             content_width(),
         );
-        for line in wrap(&src.doc.body, FontId::Regular, BODY, content_width()) {
-            if builder.y + BODY_LEADING > content_bottom() {
-                builder.pages.push(Page::default());
-                builder.text(left(), mm(15.0), SMALL, FontId::Regular, MUTED, &header_text);
-                builder.line(left(), mm(18.0), right(), mm(18.0), 0.5, RULE);
-                builder.y = mm(25.0);
+        let accent = builder.accent;
+        for (page_chunk_idx, chunk) in embedded_images.chunks(2).enumerate() {
+            builder.pages.push(Page::default());
+            builder.text(left(), mm(15.0), SMALL, FontId::Regular, MUTED, &photo_header);
+            builder.line(left(), mm(18.0), right(), mm(18.0), 0.5, RULE);
+            let mut slot_y = if page_chunk_idx == 0 {
+                let heading_y = mm(28.5);
+                builder.text(left(), heading_y, 13.0, FontId::Bold, INK, "Foto-Anlage");
+                builder.rect(left(), heading_y + 4.0, 28.0, 2.0, accent);
+                mm(36.0)
+            } else {
+                mm(25.0)
+            };
+
+            let max_w = content_width();
+            let max_h = if page_chunk_idx == 0 {
+                mm(86.0)
+            } else {
+                mm(92.0)
+            };
+            let caption_leading = 11.2;
+
+            for (slot_offset, img) in chunk.iter().enumerate() {
+                let global_idx = page_chunk_idx * 2 + slot_offset;
+                let pw = img.pixel_width as f32;
+                let ph = img.pixel_height as f32;
+                let scale = (max_w / pw).min(max_h / ph);
+                let draw_w = pw * scale;
+                let draw_h = ph * scale;
+                let draw_x = left() + (max_w - draw_w) / 2.0;
+
+                builder.push(Op::Image {
+                    index: global_idx,
+                    x: draw_x,
+                    y: slot_y,
+                    width: draw_w,
+                    height: draw_h,
+                });
+                // Feiner Rahmen rund um das Foto.
+                builder.line(draw_x, slot_y, draw_x + draw_w, slot_y, 0.5, RULE);
+                builder.line(
+                    draw_x,
+                    slot_y + draw_h,
+                    draw_x + draw_w,
+                    slot_y + draw_h,
+                    0.5,
+                    RULE,
+                );
+                builder.line(draw_x, slot_y, draw_x, slot_y + draw_h, 0.5, RULE);
+                builder.line(
+                    draw_x + draw_w,
+                    slot_y,
+                    draw_x + draw_w,
+                    slot_y + draw_h,
+                    0.5,
+                    RULE,
+                );
+
+                let caption = photo_captions.get(global_idx).copied().unwrap_or("").trim();
+                let label = format!("Foto {}", global_idx + 1);
+                let caption_y = slot_y + draw_h + 11.0;
+                if caption.is_empty() {
+                    builder.text(left(), caption_y, SMALL, FontId::Bold, INK, &label);
+                    slot_y = caption_y + mm(8.0);
+                } else {
+                    let full_caption = format!("{label} · {caption}");
+                    let lines: Vec<String> = wrap(&full_caption, FontId::Regular, SMALL, content_width())
+                        .into_iter()
+                        .take(2)
+                        .collect();
+                    let mut baseline = caption_y;
+                    for (line_idx, line) in lines.iter().enumerate() {
+                        let font_id = if line_idx == 0 {
+                            FontId::Bold
+                        } else {
+                            FontId::Regular
+                        };
+                        builder.text(left(), baseline, SMALL, font_id, INK, line);
+                        baseline += caption_leading;
+                    }
+                    slot_y = baseline + mm(6.0);
+                }
             }
-            let baseline = builder.y + BODY * 0.86;
-            builder.text(left(), baseline, BODY, FontId::Regular, INK, &line);
-            builder.y += BODY_LEADING;
         }
     }
 
@@ -1375,9 +1624,67 @@ pub fn layout_report(src: &ReportRenderSource) -> Document {
     Document {
         pages: builder.finish(),
         logo,
+        images: embedded_images,
         title: report_title,
         author: src.issuer.company_name.clone(),
         created_at: src.updated_at.clone(),
+    }
+}
+
+/// Erkennt Abschnitts-Überschriften im Berichtstext: entweder `## Überschrift`
+/// oder nummerierte Überschriften wie `1. Kundenbeanstandung / Anlass`.
+fn report_heading_text(line: &str) -> Option<&str> {
+    if let Some(rest) = line.strip_prefix("## ") {
+        let rest = rest.trim();
+        return (!rest.is_empty()).then_some(rest);
+    }
+    if line.chars().count() > 90 || line.ends_with('.') {
+        return None;
+    }
+    let bytes = line.as_bytes();
+    let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
+    if (1..=2).contains(&digits) && bytes.get(digits) == Some(&b'.') && bytes.get(digits + 1) == Some(&b' ') {
+        let rest = line[digits + 2..].trim();
+        if !rest.is_empty() {
+            return Some(line);
+        }
+    }
+    None
+}
+
+/// Erkennt Aufzählungspunkte (`- …`, `• …`, `* …`).
+fn strip_report_bullet(line: &str) -> Option<&str> {
+    let rest = line
+        .strip_prefix("- ")
+        .or_else(|| line.strip_prefix("• "))
+        .or_else(|| line.strip_prefix("* "))?;
+    let rest = rest.trim();
+    (!rest.is_empty()).then_some(rest)
+}
+
+fn roadworthiness_callout(
+    status: Roadworthiness,
+) -> Option<(Rgb, Rgb, &'static str, &'static str)> {
+    match status {
+        Roadworthiness::None => None,
+        Roadworthiness::Roadworthy => Some((
+            Rgb(22, 163, 74),
+            Rgb(240, 253, 244),
+            "FAHRBEREITSCHAFT",
+            "Das Fahrzeug ist zum Zeitpunkt der Prüfung fahrbereit.",
+        )),
+        Roadworthiness::Limited => Some((
+            Rgb(217, 119, 6),
+            Rgb(255, 251, 235),
+            "FAHRBEREITSCHAFT",
+            "Das Fahrzeug ist nur eingeschränkt fahrbereit. Eine zeitnahe Instandsetzung wird empfohlen.",
+        )),
+        Roadworthiness::NotRoadworthy => Some((
+            Rgb(220, 38, 38),
+            Rgb(254, 242, 242),
+            "HINWEIS ZUR FAHRBEREITSCHAFT",
+            "Das Fahrzeug ist in diesem Zustand nicht betriebssicher / nicht fahrbereit. Von einer Weiterfahrt wird dringend abgeraten.",
+        )),
     }
 }
 

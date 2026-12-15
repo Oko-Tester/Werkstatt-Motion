@@ -18,6 +18,7 @@ import type {
   Vehicle,
   VehicleReportDetail,
   VehicleReportDoc,
+  VehicleReportPhoto,
   VehicleReportSummary,
 } from "../types";
 
@@ -107,6 +108,8 @@ export interface FakeInvoices {
   /** Stand zum Sichern und Wiederherstellen. */
   snapshot: () => unknown;
   restore: (snapshot: unknown) => void;
+  /** Simuliert eingehende Fotos vom Handy in einer laufenden QR-Sitzung. */
+  simulateReportPhonePhotos: (captions: string[], finish?: boolean) => void;
 }
 
 interface Deps {
@@ -319,8 +322,16 @@ export function createFakeInvoices(deps: Deps): FakeInvoices {
   const reports: Array<{
     summary: VehicleReportSummary;
     doc: VehicleReportDoc;
+    photos: VehicleReportPhoto[];
     discarded: boolean;
   }> = [];
+  let activePhotoSession: {
+    sessionId: string;
+    reportId: string;
+    state: "waiting" | "done" | "expired" | "cancelled";
+    receivedCount: number;
+    pending: Array<{ caption: string; dataUrl: string }>;
+  } | null = null;
   const state = {
     settings: { ...DEFAULT_INVOICE_SETTINGS, ...deps.settings } as InvoiceSettings,
     logo: null as string | null,
@@ -1169,7 +1180,11 @@ export function createFakeInvoices(deps: Deps): FakeInvoices {
         const report = reports.find((entry) => entry.summary.id === id && !entry.discarded);
         if (!report) throw notFound("Fahrzeugbericht nicht gefunden");
         return {
-          result: { ...report.summary, doc: structuredClone(report.doc) } as VehicleReportDetail,
+          result: {
+            ...report.summary,
+            doc: structuredClone(report.doc),
+            photos: report.photos.map((photo) => ({ ...photo })),
+          } as VehicleReportDetail,
         };
       }
       case "create_vehicle_report": {
@@ -1186,8 +1201,12 @@ export function createFakeInvoices(deps: Deps): FakeInvoices {
           reportDate: today(),
           title: "Fahrzeugbericht",
           body: "",
+          roadworthiness: "none",
+          showSignature: true,
+          examiner: "",
         };
         let vehicleId: string | null = null;
+        const copiedPhotos: VehicleReportPhoto[] = [];
         if (input.copyOf) {
           const source = reports.find(
             (entry) => entry.summary.id === input.copyOf && !entry.discarded,
@@ -1198,6 +1217,12 @@ export function createFakeInvoices(deps: Deps): FakeInvoices {
           doc.vehicle = { ...source.doc.vehicle };
           doc.title = source.doc.title;
           doc.body = source.doc.body;
+          doc.roadworthiness = source.doc.roadworthiness;
+          doc.showSignature = source.doc.showSignature;
+          doc.examiner = source.doc.examiner;
+          for (const photo of source.photos) {
+            copiedPhotos.push({ ...photo, id: nextId("rph") });
+          }
         } else if (input.vehicleId) {
           const vehicle = vehicles.find((entry) => entry.id === input.vehicleId);
           if (!vehicle) throw notFound("Fahrzeug nicht gefunden");
@@ -1261,11 +1286,16 @@ export function createFakeInvoices(deps: Deps): FakeInvoices {
             updatedAt: timestamp,
           },
           doc,
+          photos: copiedPhotos,
           discarded: false,
         };
         reports.push(entry);
         return {
-          result: { ...entry.summary, doc: structuredClone(entry.doc) } as VehicleReportDetail,
+          result: {
+            ...entry.summary,
+            doc: structuredClone(entry.doc),
+            photos: entry.photos.map((photo) => ({ ...photo })),
+          } as VehicleReportDetail,
         };
       }
       case "update_vehicle_report": {
@@ -1297,6 +1327,9 @@ export function createFakeInvoices(deps: Deps): FakeInvoices {
           reportDate: input.reportDate,
           title: cleanLine(input.title),
           body: cleanText(input.body, 20_000),
+          roadworthiness: input.roadworthiness ?? "none",
+          showSignature: input.showSignature ?? true,
+          examiner: cleanLine(input.examiner ?? ""),
         };
         report.doc = normalized;
         report.summary = {
@@ -1309,7 +1342,11 @@ export function createFakeInvoices(deps: Deps): FakeInvoices {
           updatedAt: nextTimestamp(),
         };
         return {
-          result: { ...report.summary, doc: structuredClone(report.doc) } as VehicleReportDetail,
+          result: {
+            ...report.summary,
+            doc: structuredClone(report.doc),
+            photos: report.photos.map((photo) => ({ ...photo })),
+          } as VehicleReportDetail,
         };
       }
       case "discard_vehicle_report": {
@@ -1325,7 +1362,11 @@ export function createFakeInvoices(deps: Deps): FakeInvoices {
         if (!report) throw notFound("Fahrzeugbericht nicht gefunden");
         report.discarded = false;
         return {
-          result: { ...report.summary, doc: structuredClone(report.doc) } as VehicleReportDetail,
+          result: {
+            ...report.summary,
+            doc: structuredClone(report.doc),
+            photos: report.photos.map((photo) => ({ ...photo })),
+          } as VehicleReportDetail,
         };
       }
       case "preview_vehicle_report": {
@@ -1381,6 +1422,108 @@ export function createFakeInvoices(deps: Deps): FakeInvoices {
         files.opened.push(path);
         return { result: path };
       }
+      case "choose_vehicle_report_photos": {
+        const reportId = String(args.reportId ?? "");
+        const report = reports.find((entry) => entry.summary.id === reportId && !entry.discarded);
+        if (!report) throw notFound("Fahrzeugbericht nicht gefunden");
+        if (!takeCancel(cmd)) {
+          report.photos.push({
+            id: nextId("rph"),
+            caption: "",
+            dataUrl: files.nextLogo,
+            sortOrder: report.photos.length,
+            createdAt: nextTimestamp(),
+          });
+        }
+        return {
+          result: {
+            ...report.summary,
+            doc: structuredClone(report.doc),
+            photos: report.photos.map((photo) => ({ ...photo })),
+          } as VehicleReportDetail,
+        };
+      }
+      case "update_vehicle_report_photo_caption": {
+        const photoId = String(args.photoId ?? "");
+        const caption = cleanLine(args.caption, 200);
+        for (const report of reports) {
+          const found = report.photos.find((photo) => photo.id === photoId);
+          if (found) {
+            found.caption = caption;
+            return { result: { ...found } };
+          }
+        }
+        throw notFound("Foto nicht gefunden");
+      }
+      case "delete_vehicle_report_photo": {
+        const photoId = String(args.photoId ?? "");
+        for (const report of reports) {
+          const index = report.photos.findIndex((photo) => photo.id === photoId);
+          if (index !== -1) {
+            report.photos.splice(index, 1);
+            return { result: null };
+          }
+        }
+        throw notFound("Foto nicht gefunden");
+      }
+      case "start_report_photo_session": {
+        const reportId = String(args.reportId ?? "");
+        const report = reports.find((entry) => entry.summary.id === reportId && !entry.discarded);
+        if (!report) throw notFound("Fahrzeugbericht nicht gefunden");
+        const sessionId = nextId("rps");
+        activePhotoSession = {
+          sessionId,
+          reportId,
+          state: "waiting",
+          receivedCount: 0,
+          pending: [],
+        };
+        return {
+          result: {
+            sessionId,
+            qrSvgDataUrl: "data:image/svg+xml;base64,PHN2Zy8+",
+            url: `http://192.168.1.10:49152/p/${sessionId}`,
+            expiresInSecs: 600,
+          },
+        };
+      }
+      case "poll_report_photo_session": {
+        const sessionId = String(args.sessionId ?? "");
+        if (!activePhotoSession || activePhotoSession.sessionId !== sessionId) {
+          return {
+            result: { state: "cancelled", receivedCount: 0, newlyAdded: 0, error: null },
+          };
+        }
+        const report = reports.find(
+          (entry) => entry.summary.id === activePhotoSession?.reportId && !entry.discarded,
+        );
+        const pending = activePhotoSession.pending.splice(0);
+        let newlyAdded = 0;
+        if (report) {
+          for (const item of pending) {
+            report.photos.push({
+              id: nextId("rph"),
+              caption: item.caption,
+              dataUrl: item.dataUrl,
+              sortOrder: report.photos.length,
+              createdAt: nextTimestamp(),
+            });
+            newlyAdded += 1;
+          }
+        }
+        return {
+          result: {
+            state: activePhotoSession.state,
+            receivedCount: activePhotoSession.receivedCount,
+            newlyAdded,
+            error: null,
+          },
+        };
+      }
+      case "cancel_report_photo_session": {
+        activePhotoSession = null;
+        return { result: null };
+      }
       default:
         return undefined;
     }
@@ -1392,6 +1535,16 @@ export function createFakeInvoices(deps: Deps): FakeInvoices {
     catalog,
     files,
     handle,
+    simulateReportPhonePhotos: (captions: string[], finish = true) => {
+      if (!activePhotoSession) return;
+      for (const caption of captions) {
+        activePhotoSession.receivedCount += 1;
+        activePhotoSession.pending.push({ caption, dataUrl: files.nextLogo });
+      }
+      if (finish) {
+        activePhotoSession.state = "done";
+      }
+    },
     snapshot: () =>
       JSON.parse(
         JSON.stringify({

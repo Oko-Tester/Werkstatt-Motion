@@ -2,6 +2,8 @@
 //! Kundenanschrift, Fahrzeugzeile, Fußzeile), aber ohne Positionstabelle, Summen,
 //! Zahlungshinweise oder Nummernzwang – stattdessen mit einem freien Textfeld.
 
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -10,15 +12,33 @@ use crate::db;
 use crate::error::ApiError;
 
 use super::dates;
+use super::image;
 use super::layout::ReportRenderSource;
 use super::model::{Recipient, VehicleInfo, MAX_LINE_CHARS};
 use super::store::{self, clean_line, clean_text};
 
 pub const DEFAULT_REPORT_TITLE: &str = "Fahrzeugbericht";
 pub const MAX_REPORT_BODY_CHARS: usize = 20_000;
+pub const MAX_REPORT_PHOTOS: usize = 20;
+pub const MAX_PHOTO_CAPTION_CHARS: usize = 200;
+
+/// Einschätzung der Fahrbereitschaft auf dem Bericht (freiwillig).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum Roadworthiness {
+    #[default]
+    None,
+    Roadworthy,
+    Limited,
+    NotRoadworthy,
+}
+
+fn default_show_signature() -> bool {
+    true
+}
 
 /// Inhalt eines Fahrzeugberichts, den der Nutzer bearbeitet.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct VehicleReportDoc {
     pub recipient: Recipient,
@@ -29,6 +49,28 @@ pub struct VehicleReportDoc {
     pub title: String,
     /// Freier Berichtstext.
     pub body: String,
+    /// Optionaler Hinweis zur Fahrbereitschaft im PDF.
+    pub roadworthiness: Roadworthiness,
+    /// Ob am Ende des PDFs ein fester Block für Ort, Datum, Stempel & Unterschrift steht.
+    #[serde(default = "default_show_signature")]
+    pub show_signature: bool,
+    /// Optionaler Name/Zusatz unter der Unterschriftslinie; leer nutzt den Betriebsnamen.
+    pub examiner: String,
+}
+
+impl Default for VehicleReportDoc {
+    fn default() -> Self {
+        Self {
+            recipient: Recipient::default(),
+            vehicle: VehicleInfo::default(),
+            report_date: String::new(),
+            title: String::new(),
+            body: String::new(),
+            roadworthiness: Roadworthiness::None,
+            show_signature: true,
+            examiner: String::new(),
+        }
+    }
 }
 
 /// Eine Zeile der Berichtsliste.
@@ -46,13 +88,33 @@ pub struct VehicleReportSummary {
     pub updated_at: String,
 }
 
-/// Ein Fahrzeugbericht mit seinem gesamten Inhalt.
+/// Ein angehängtes Foto eines Fahrzeugberichts (für die Oberfläche als data-URL).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VehicleReportPhoto {
+    pub id: String,
+    pub caption: String,
+    pub data_url: String,
+    pub sort_order: i64,
+    pub created_at: String,
+}
+
+/// Rohdaten eines angehängten Fotos für PDF und SVG-Vorschau.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportPhotoAsset {
+    pub caption: String,
+    pub mime: String,
+    pub data: Vec<u8>,
+}
+
+/// Ein Fahrzeugbericht mit seinem gesamten Inhalt und seiner Foto-Anlage.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VehicleReportDetail {
     #[serde(flatten)]
     pub summary: VehicleReportSummary,
     pub doc: VehicleReportDoc,
+    pub photos: Vec<VehicleReportPhoto>,
 }
 
 /// Woraus ein neuer Fahrzeugbericht entsteht. Ohne Angabe ist er leer.
@@ -100,6 +162,7 @@ fn normalize_doc(mut doc: VehicleReportDoc) -> Result<VehicleReportDoc, ApiError
     }
     doc.title = clean_line(&doc.title, MAX_LINE_CHARS);
     doc.body = clean_text(&doc.body, MAX_REPORT_BODY_CHARS);
+    doc.examiner = clean_line(&doc.examiner, MAX_LINE_CHARS);
     Ok(doc)
 }
 
@@ -144,6 +207,61 @@ const REPORT_SELECT: &str = "SELECT id, vehicle_id, customer_name, vehicle_name,
         report_date, title, doc, created_at, updated_at, discarded_at
      FROM vehicle_reports";
 
+fn list_photo_rows(
+    conn: &Connection,
+    report_id: &str,
+) -> Result<Vec<(String, String, String, Vec<u8>, i64, String)>, ApiError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, caption, mime, data, sort_order, created_at
+         FROM vehicle_report_photos
+         WHERE report_id = ?1
+         ORDER BY sort_order ASC, created_at ASC, id ASC",
+    )?;
+    let rows = stmt
+        .query_map([report_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Vec<u8>>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, String>(5)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+fn list_report_photos(
+    conn: &Connection,
+    report_id: &str,
+) -> Result<Vec<VehicleReportPhoto>, ApiError> {
+    Ok(list_photo_rows(conn, report_id)?
+        .into_iter()
+        .map(|(id, caption, mime, data, sort_order, created_at)| VehicleReportPhoto {
+            id,
+            caption,
+            data_url: format!("data:{mime};base64,{}", BASE64.encode(&data)),
+            sort_order,
+            created_at,
+        })
+        .collect())
+}
+
+fn list_report_photo_assets(
+    conn: &Connection,
+    report_id: &str,
+) -> Result<Vec<ReportPhotoAsset>, ApiError> {
+    Ok(list_photo_rows(conn, report_id)?
+        .into_iter()
+        .map(|(_, caption, mime, data, _, _)| ReportPhotoAsset {
+            caption,
+            mime,
+            data,
+        })
+        .collect())
+}
+
 fn load_any(conn: &Connection, id: &str) -> Result<(VehicleReportDetail, bool), ApiError> {
     let raw = conn
         .query_row(
@@ -154,10 +272,12 @@ fn load_any(conn: &Connection, id: &str) -> Result<(VehicleReportDetail, bool), 
         .optional()?
         .ok_or_else(not_found)?;
     let doc: VehicleReportDoc = serde_json::from_str(&raw.doc).map_err(|_| damaged())?;
+    let photos = list_report_photos(conn, &raw.summary.id)?;
     Ok((
         VehicleReportDetail {
             summary: raw.summary,
             doc,
+            photos,
         },
         raw.discarded,
     ))
@@ -204,6 +324,9 @@ pub fn create_report(
         doc.vehicle = source.doc.vehicle;
         doc.title = source.doc.title;
         doc.body = source.doc.body;
+        doc.roadworthiness = source.doc.roadworthiness;
+        doc.show_signature = source.doc.show_signature;
+        doc.examiner = source.doc.examiner;
     } else if let Some(id) = input.vehicle_id.as_deref() {
         let vehicle = db::get_vehicle(&tx, id)?;
         doc.recipient.name = vehicle.customer_name;
@@ -258,6 +381,23 @@ pub fn create_report(
             timestamp,
         ],
     )?;
+    if let Some(source_id) = input.copy_of.as_deref() {
+        for (_, caption, mime, data, sort_order, _) in list_photo_rows(&tx, source_id)? {
+            tx.execute(
+                "INSERT INTO vehicle_report_photos (id, report_id, caption, mime, data, sort_order, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    Uuid::new_v4().to_string(),
+                    id,
+                    caption,
+                    mime,
+                    data,
+                    sort_order,
+                    timestamp,
+                ],
+            )?;
+        }
+    }
     tx.commit()?;
     get_report(conn, &id)
 }
@@ -312,8 +452,117 @@ pub fn restore_report(conn: &Connection, id: &str) -> Result<VehicleReportDetail
     get_report(conn, id)
 }
 
-/// Löscht verworfene Fahrzeugberichte beim Programmstart endgültig.
+/// Fügt einem Fahrzeugbericht ein Foto (PNG oder JPEG) für die Foto-Anlage hinzu.
+pub fn add_report_photo(
+    conn: &Connection,
+    report_id: &str,
+    caption: &str,
+    bytes: &[u8],
+) -> Result<VehicleReportPhoto, ApiError> {
+    let _ = get_report(conn, report_id)?;
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM vehicle_report_photos WHERE report_id = ?1",
+        [report_id],
+        |row| row.get(0),
+    )?;
+    if count >= MAX_REPORT_PHOTOS as i64 {
+        return Err(ApiError::validation(
+            "photos",
+            &format!("Ein Bericht fasst höchstens {MAX_REPORT_PHOTOS} Fotos."),
+        ));
+    }
+    let info = image::inspect_photo(bytes)?;
+    let mime = info.kind.mime().to_string();
+    let caption = clean_line(caption, MAX_PHOTO_CAPTION_CHARS);
+    let next_order: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM vehicle_report_photos WHERE report_id = ?1",
+            [report_id],
+            |row| row.get(0),
+        )?;
+    let id = Uuid::new_v4().to_string();
+    let timestamp = db::now(conn)?;
+    conn.execute(
+        "INSERT INTO vehicle_report_photos (id, report_id, caption, mime, data, sort_order, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![id, report_id, caption, mime, bytes, next_order, timestamp],
+    )?;
+    conn.execute(
+        "UPDATE vehicle_reports SET updated_at = ?2 WHERE id = ?1",
+        params![report_id, timestamp],
+    )?;
+    Ok(VehicleReportPhoto {
+        id,
+        caption,
+        data_url: format!("data:{mime};base64,{}", BASE64.encode(bytes)),
+        sort_order: next_order,
+        created_at: timestamp,
+    })
+}
+
+/// Ändert die Bildunterschrift eines angehängten Fotos.
+pub fn update_report_photo_caption(
+    conn: &Connection,
+    photo_id: &str,
+    caption: &str,
+) -> Result<VehicleReportPhoto, ApiError> {
+    let caption = clean_line(caption, MAX_PHOTO_CAPTION_CHARS);
+    let row: Option<(String, String, Vec<u8>, i64, String)> = conn
+        .query_row(
+            "SELECT report_id, mime, data, sort_order, created_at
+             FROM vehicle_report_photos WHERE id = ?1",
+            [photo_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        )
+        .optional()?;
+    let Some((report_id, mime, data, sort_order, created_at)) = row else {
+        return Err(ApiError::not_found("Foto nicht gefunden"));
+    };
+    let timestamp = db::now(conn)?;
+    conn.execute(
+        "UPDATE vehicle_report_photos SET caption = ?2 WHERE id = ?1",
+        params![photo_id, caption],
+    )?;
+    conn.execute(
+        "UPDATE vehicle_reports SET updated_at = ?2 WHERE id = ?1",
+        params![report_id, timestamp],
+    )?;
+    Ok(VehicleReportPhoto {
+        id: photo_id.to_string(),
+        caption,
+        data_url: format!("data:{mime};base64,{}", BASE64.encode(&data)),
+        sort_order,
+        created_at,
+    })
+}
+
+/// Entfernt ein Foto aus der Foto-Anlage eines Berichts.
+pub fn delete_report_photo(conn: &Connection, photo_id: &str) -> Result<(), ApiError> {
+    let report_id: Option<String> = conn
+        .query_row(
+            "SELECT report_id FROM vehicle_report_photos WHERE id = ?1",
+            [photo_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(report_id) = report_id else {
+        return Err(ApiError::not_found("Foto nicht gefunden"));
+    };
+    conn.execute("DELETE FROM vehicle_report_photos WHERE id = ?1", [photo_id])?;
+    conn.execute(
+        "UPDATE vehicle_reports SET updated_at = ?2 WHERE id = ?1",
+        params![report_id, db::now(conn)?],
+    )?;
+    Ok(())
+}
+
+/// Löscht verworfene Fahrzeugberichte (samt angehängten Fotos) beim Programmstart endgültig.
 pub fn purge_discarded_reports(conn: &Connection) -> Result<usize, ApiError> {
+    conn.execute(
+        "DELETE FROM vehicle_report_photos
+         WHERE report_id IN (SELECT id FROM vehicle_reports WHERE discarded_at IS NOT NULL)",
+        [],
+    )?;
     Ok(conn.execute("DELETE FROM vehicle_reports WHERE discarded_at IS NOT NULL", [])?)
 }
 
@@ -322,10 +571,12 @@ pub fn render_source(conn: &Connection, id: &str) -> Result<ReportRenderSource, 
     let detail = get_report(conn, id)?;
     let issuer = store::get_settings(conn)?;
     let logo = store::current_logo(conn)?;
+    let photos = list_report_photo_assets(conn, id)?;
     Ok(ReportRenderSource {
         doc: detail.doc,
         issuer,
         logo,
+        photos,
         updated_at: Some(detail.summary.updated_at),
     })
 }
@@ -495,5 +746,133 @@ mod tests {
         assert!(rendered.pages.len() >= 2);
         let bytes = pdf::write_pdf(&rendered).unwrap();
         assert!(bytes.starts_with(b"%PDF-"));
+    }
+
+    #[test]
+    fn report_layout_setzt_ueberschriften_aufzaehlungen_fahrbereitschaft_und_unterschrift() {
+        let conn = test_db();
+        let mut settings = store::get_settings(&conn).unwrap();
+        settings.company_name = "Service Werkstatt".to_string();
+        settings.city = "Rosenheim".to_string();
+        store::update_settings(&conn, settings).unwrap();
+
+        let created = create_report(&conn, NewVehicleReport::default()).unwrap();
+        let mut doc = created.doc.clone();
+        doc.title = "Technischer Befundbericht".to_string();
+        doc.body = "1. Kundenbeanstandung\nKühlmittelverlust.\n- CO2-Test positiv\n- Druckverlust 0,6 bar".to_string();
+        doc.roadworthiness = Roadworthiness::NotRoadworthy;
+        doc.show_signature = true;
+        doc.examiner = "Matthias Weber · Service Werkstatt".to_string();
+        update_report(&conn, &created.summary.id, doc.clone()).unwrap();
+
+        let source = render_source(&conn, &created.summary.id).unwrap();
+        let rendered = layout::layout_report(&source);
+        let ops = &rendered.pages[0].ops;
+
+        // Nummerierte Überschrift wird fett gesetzt.
+        assert!(ops.iter().any(|op| matches!(
+            op,
+            layout::Op::Text { font: crate::invoice::font::FontId::Bold, text, .. }
+                if text == "1. Kundenbeanstandung"
+        )));
+        // Aufzählung hat einen Aufzählungspunkt.
+        assert!(ops.iter().any(|op| matches!(
+            op,
+            layout::Op::Text { text, .. } if text == "•"
+        )));
+        // Hinweis-Kasten zur Fahrbereitschaft ist enthalten.
+        assert!(ops.iter().any(|op| matches!(
+            op,
+            layout::Op::Text { text, .. } if text == "HINWEIS ZUR FAHRBEREITSCHAFT"
+        )));
+        // Unterschrifts- & Stempelblock enthält Ort, Aussteller und Hinweis.
+        assert!(ops.iter().any(|op| matches!(
+            op,
+            layout::Op::Text { text, .. } if text.starts_with("Rosenheim, den ")
+        )));
+        assert!(ops.iter().any(|op| matches!(
+            op,
+            layout::Op::Text { text, .. } if text == "Matthias Weber · Service Werkstatt"
+        )));
+        assert!(ops.iter().any(|op| matches!(
+            op,
+            layout::Op::Text { text, .. } if text == "(Unterschrift / Firmenstempel)"
+        )));
+
+        // Ohne Unterschriftsblock fehlt die Unterschriftszeile.
+        doc.show_signature = false;
+        doc.roadworthiness = Roadworthiness::None;
+        update_report(&conn, &created.summary.id, doc).unwrap();
+        let source_no_sig = render_source(&conn, &created.summary.id).unwrap();
+        let rendered_no_sig = layout::layout_report(&source_no_sig);
+        assert!(!rendered_no_sig.pages[0].ops.iter().any(|op| matches!(
+            op,
+            layout::Op::Text { text, .. } if text == "(Unterschrift / Firmenstempel)"
+        )));
+    }
+
+    #[test]
+    fn altes_berichts_json_ohne_neue_felder_laedt_mit_sinnvollen_vorgaben() {
+        let legacy = r#"{"recipient":{"name":"Kunde"},"vehicle":{},"reportDate":"2026-12-15","title":"Fahrzeugbericht","body":"Test"}"#;
+        let parsed: VehicleReportDoc = serde_json::from_str(legacy).unwrap();
+        assert_eq!(parsed.roadworthiness, Roadworthiness::None);
+        assert!(parsed.show_signature);
+        assert_eq!(parsed.examiner, "");
+    }
+
+    #[test]
+    fn foto_anlage_wird_gespeichert_kopiert_und_als_pdf_und_svg_gerendert() {
+        let conn = test_db();
+        let created = create_report(&conn, NewVehicleReport::default()).unwrap();
+        let png = crate::invoice::image::tests::sample_png(320, 240);
+
+        let p1 = add_report_photo(&conn, &created.summary.id, "Tacho 128.400 km", &png).unwrap();
+        let p2 = add_report_photo(&conn, &created.summary.id, "Zylinderkopf", &png).unwrap();
+        let p3 = add_report_photo(&conn, &created.summary.id, "", &png).unwrap();
+
+        let loaded = get_report(&conn, &created.summary.id).unwrap();
+        assert_eq!(loaded.photos.len(), 3);
+        assert_eq!(loaded.photos[0].caption, "Tacho 128.400 km");
+        assert!(loaded.photos[0].data_url.starts_with("data:image/png;base64,"));
+
+        let renamed = update_report_photo_caption(&conn, &p3.id, "FIN Typenschild").unwrap();
+        assert_eq!(renamed.caption, "FIN Typenschild");
+
+        // 1 Textseite + 2 Fotoseiten (2 Fotos + 1 Foto) = 3 Seiten.
+        let source = render_source(&conn, &created.summary.id).unwrap();
+        let rendered = layout::layout_report(&source);
+        assert_eq!(rendered.pages.len(), 3);
+        assert_eq!(rendered.images.len(), 3);
+        assert!(rendered.pages[1].ops.iter().any(|op| matches!(
+            op,
+            layout::Op::Text { text, .. } if text == "Foto-Anlage"
+        )));
+        assert!(rendered.pages[1].ops.iter().any(|op| matches!(
+            op,
+            layout::Op::Image { index: 0, .. }
+        )));
+
+        let (_, pdf_bytes) = render_report_pdf(&conn, &created.summary.id).unwrap();
+        assert!(pdf_bytes.starts_with(b"%PDF-"));
+        assert!(pdf_bytes.windows(4).any(|w| w == b"/Ph1"));
+        assert!(pdf_bytes.windows(4).any(|w| w == b"/Ph3"));
+
+        let svg_pages = render_report_preview(&conn, &created.summary.id).unwrap();
+        assert_eq!(svg_pages.len(), 3);
+
+        // Kopie übernimmt Fotos.
+        let copied = create_report(
+            &conn,
+            NewVehicleReport {
+                copy_of: Some(created.summary.id.clone()),
+                ..NewVehicleReport::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(copied.photos.len(), 3);
+
+        delete_report_photo(&conn, &p1.id).unwrap();
+        delete_report_photo(&conn, &p2.id).unwrap();
+        assert_eq!(get_report(&conn, &created.summary.id).unwrap().photos.len(), 1);
     }
 }

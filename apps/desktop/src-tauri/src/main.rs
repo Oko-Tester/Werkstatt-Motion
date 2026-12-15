@@ -20,6 +20,7 @@ use tauri::Manager;
 use commands::{Db, DbState, SecretSessions, StoragePaths, Vault, VaultState};
 use error::ApiError;
 use google::GoogleState;
+use invoice::report_upload::ReportPhotoUploadState;
 use keys::KeyStore;
 use scanner::ScannerState;
 
@@ -104,6 +105,7 @@ fn main() {
             app.manage(SecretSessions::default());
             app.manage(GoogleState::default());
             app.manage(ScannerState::default());
+            app.manage(ReportPhotoUploadState::default());
             app.manage(StoragePaths {
                 db_path,
                 backups_dir: data_dir.join("backups"),
@@ -195,6 +197,12 @@ fn main() {
             commands::preview_vehicle_report,
             commands::save_vehicle_report_pdf,
             commands::open_vehicle_report_pdf,
+            commands::choose_vehicle_report_photos,
+            commands::update_vehicle_report_photo_caption,
+            commands::delete_vehicle_report_photo,
+            commands::start_report_photo_session,
+            commands::poll_report_photo_session,
+            commands::cancel_report_photo_session,
             commands::list_customers,
             commands::get_customer,
             commands::create_customer,

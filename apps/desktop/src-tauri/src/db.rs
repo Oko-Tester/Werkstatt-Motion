@@ -360,6 +360,19 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         ON vehicle_reports (discarded_at, updated_at DESC);
     CREATE INDEX idx_vehicle_reports_vehicle
         ON vehicle_reports (vehicle_id);",
+    // Version 17: Foto-Anlage für Fahrzeugberichte (Bilder mit optionaler Bildunterschrift,
+    // die automatisch als Foto-Anlage ans Ende des Berichts-PDFs gesetzt werden).
+    "CREATE TABLE vehicle_report_photos (
+        id          TEXT PRIMARY KEY,
+        report_id   TEXT NOT NULL REFERENCES vehicle_reports(id) ON DELETE CASCADE,
+        caption     TEXT NOT NULL DEFAULT '',
+        mime        TEXT NOT NULL,
+        data        BLOB NOT NULL,
+        sort_order  INTEGER NOT NULL DEFAULT 0,
+        created_at  TEXT NOT NULL
+    );
+    CREATE INDEX idx_vehicle_report_photos_report
+        ON vehicle_report_photos (report_id, sort_order ASC, created_at ASC);",
 ];
 
 pub const NEWER_SCHEMA_ERROR: &str =

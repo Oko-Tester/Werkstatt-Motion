@@ -17,6 +17,7 @@ import {
 } from "../RegistrationScanDialog";
 import type { RegistrationApplyPayload } from "../RegistrationScanDialog";
 import { ReportEditor } from "./ReportEditor";
+import { ReportPhotoUploadDialog } from "./ReportPhotoUploadDialog";
 
 interface ReportWorkspaceProps {
   id: string;
@@ -44,6 +45,7 @@ export function ReportWorkspace({ id, onClose, onOpen }: ReportWorkspaceProps) {
   const [message, setMessage] = useState<Message | null>(null);
   const [busy, setBusy] = useState(false);
   const [scanOpen, setScanOpen] = useState(false);
+  const [photoDialogOpen, setPhotoDialogOpen] = useState(false);
 
   const alive = useRef(true);
   const previewRun = useRef(0);
@@ -216,6 +218,60 @@ export function ReportWorkspace({ id, onClose, onOpen }: ReportWorkspaceProps) {
     });
   }
 
+  async function reloadReportAndPreview() {
+    try {
+      const loaded = await api.getVehicleReport(id);
+      if (!alive.current) return;
+      setDetail(loaded);
+      void refreshPreview();
+    } catch {
+      // Bleibt auf dem aktuellen Stand.
+    }
+  }
+
+  function pickComputerPhotos() {
+    return run(async () => {
+      const updated = await api.chooseVehicleReportPhotos(id);
+      if (!alive.current) return;
+      setDetail(updated);
+      void refreshPreview();
+    });
+  }
+
+  function updatePhotoCaption(photoId: string, caption: string) {
+    return run(async () => {
+      const updatedPhoto = await api.updateVehicleReportPhotoCaption(photoId, caption);
+      if (!alive.current) return;
+      setDetail((current) =>
+        current === null
+          ? current
+          : {
+              ...current,
+              photos: current.photos.map((photo) =>
+                photo.id === photoId ? updatedPhoto : photo,
+              ),
+            },
+      );
+      void refreshPreview();
+    });
+  }
+
+  function deletePhoto(photoId: string) {
+    return run(async () => {
+      await api.deleteVehicleReportPhoto(photoId);
+      if (!alive.current) return;
+      setDetail((current) =>
+        current === null
+          ? current
+          : {
+              ...current,
+              photos: current.photos.filter((photo) => photo.id !== photoId),
+            },
+      );
+      void refreshPreview();
+    });
+  }
+
   const back = (
     <button type="button" className="icon-button" aria-label="Zurück zur Liste" onClick={onClose}>
       <svg
@@ -333,6 +389,11 @@ export function ReportWorkspace({ id, onClose, onOpen }: ReportWorkspaceProps) {
             customers={customerSuggestions}
             recipients={recipients}
             onChange={changeDoc}
+            onOpenPhonePhotos={() => setPhotoDialogOpen(true)}
+            onPickComputerPhotos={() => void pickComputerPhotos()}
+            onUpdatePhotoCaption={(photoId, caption) => void updatePhotoCaption(photoId, caption)}
+            onDeletePhoto={(photoId) => void deletePhoto(photoId)}
+            photosBusy={busy}
             onCustomerSynced={() => {
               void refreshCustomerSuggestions();
               void api
@@ -363,6 +424,15 @@ export function ReportWorkspace({ id, onClose, onOpen }: ReportWorkspaceProps) {
           onApply={applyScanToReport}
           onOpenSettings={() => openSettings("scanner")}
           onClose={() => setScanOpen(false)}
+        />
+      )}
+
+      {photoDialogOpen && (
+        <ReportPhotoUploadDialog
+          reportId={id}
+          onPhotosReceived={() => void reloadReportAndPreview()}
+          onPickFromComputer={() => void pickComputerPhotos()}
+          onClose={() => setPhotoDialogOpen(false)}
         />
       )}
     </section>

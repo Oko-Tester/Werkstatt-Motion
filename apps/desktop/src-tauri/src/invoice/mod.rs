@@ -15,6 +15,7 @@ pub mod layout;
 pub mod model;
 pub mod numbering;
 pub mod pdf;
+pub mod report_upload;
 pub mod reports;
 pub mod store;
 pub mod svg;

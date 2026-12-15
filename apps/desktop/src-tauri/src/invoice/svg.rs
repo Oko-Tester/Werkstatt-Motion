@@ -170,6 +170,27 @@ pub fn page_svg(document: &Document, index: usize) -> Option<String> {
                     );
                 }
             }
+            Op::Image {
+                index,
+                x,
+                y,
+                width,
+                height,
+            } => {
+                if let Some(img) = document.images.get(*index) {
+                    let _ = write!(
+                        svg,
+                        "<image x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" \
+                         preserveAspectRatio=\"none\" href=\"data:{};base64,{}\"/>",
+                        num(*x),
+                        num(*y),
+                        num(*width),
+                        num(*height),
+                        img.kind.mime(),
+                        BASE64.encode(&img.data)
+                    );
+                }
+            }
         }
     }
     svg.push_str("</svg>");

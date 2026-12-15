@@ -403,6 +403,8 @@ export interface InvoiceRecipientSuggestion {
 
 // ---------- Fahrzeugberichte ----------
 
+export type ReportRoadworthiness = "none" | "roadworthy" | "limited" | "notRoadworthy";
+
 export interface VehicleReportDoc {
   recipient: InvoiceRecipient;
   vehicle: InvoiceVehicle;
@@ -412,6 +414,12 @@ export interface VehicleReportDoc {
   title: string;
   /** Freier Berichtstext. */
   body: string;
+  /** Optionale Angabe zur Fahrbereitschaft im PDF. */
+  roadworthiness: ReportRoadworthiness;
+  /** Fester Unterschrifts- und Stempelblock am Ende des PDFs. */
+  showSignature: boolean;
+  /** Optionaler Aussteller/Prüfer unter der Unterschriftslinie. */
+  examiner: string;
 }
 
 export interface VehicleReportSummary {
@@ -426,8 +434,31 @@ export interface VehicleReportSummary {
   updatedAt: string;
 }
 
+export interface VehicleReportPhoto {
+  id: string;
+  caption: string;
+  dataUrl: string;
+  sortOrder: number;
+  createdAt: string;
+}
+
 export interface VehicleReportDetail extends VehicleReportSummary {
   doc: VehicleReportDoc;
+  photos: VehicleReportPhoto[];
+}
+
+export interface ReportPhotoSessionInfo {
+  sessionId: string;
+  qrSvgDataUrl: string;
+  url: string;
+  expiresInSecs: number;
+}
+
+export interface ReportPhotoPollStatus {
+  state: "waiting" | "done" | "expired" | "cancelled";
+  receivedCount: number;
+  newlyAdded: number;
+  error: string | null;
 }
 
 // ---------- Kundenverzeichnis ----------

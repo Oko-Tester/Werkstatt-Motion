@@ -476,6 +476,23 @@ fn page_content(page: &Page, fonts: &BTreeMap<FontId, FontUse>) -> String {
                     num(PAGE_HEIGHT - y - height),
                 );
             }
+            Op::Image {
+                index,
+                x,
+                y,
+                width,
+                height,
+            } => {
+                let _ = writeln!(
+                    content,
+                    "q {} 0 0 {} {} {} cm /Ph{} Do Q",
+                    num(*width),
+                    num(*height),
+                    num(*x),
+                    num(PAGE_HEIGHT - y - height),
+                    index + 1,
+                );
+            }
         }
     }
     content
@@ -499,9 +516,24 @@ pub fn write_pdf(document: &Document) -> Result<Vec<u8>, ApiError> {
         .pages
         .iter()
         .any(|page| page.ops.iter().any(|op| matches!(op, Op::Logo { .. })));
+    let mut xobjects = String::new();
     if let (true, Some(logo)) = (places_logo, document.logo.as_ref()) {
         let number = write_logo(&mut objects, logo)?;
-        let _ = write!(resources, " /XObject << /Im1 {number} 0 R >>");
+        let _ = write!(xobjects, " /Im1 {number} 0 R");
+    }
+    for (index, img) in document.images.iter().enumerate() {
+        let used = document.pages.iter().any(|page| {
+            page.ops
+                .iter()
+                .any(|op| matches!(op, Op::Image { index: idx, .. } if *idx == index))
+        });
+        if used {
+            let number = write_logo(&mut objects, img)?;
+            let _ = write!(xobjects, " /Ph{} {number} 0 R", index + 1);
+        }
+    }
+    if !xobjects.is_empty() {
+        let _ = write!(resources, " /XObject <<{xobjects} >>");
     }
 
     let mut kids = Vec::with_capacity(document.pages.len());

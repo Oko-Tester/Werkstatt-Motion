@@ -1,0 +1,431 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Fotos für Fahrzeugbericht – Werkstatt Motion</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100dvh;
+      background: #f4f6f9;
+      color: #1a202c;
+      padding: 16px 14px 32px;
+    }
+    .card {
+      width: 100%;
+      max-width: 520px;
+      margin: 0 auto;
+      background: #ffffff;
+      border-radius: 16px;
+      padding: 22px 18px;
+      box-shadow: 0 8px 28px rgba(15, 23, 42, 0.08);
+    }
+    .brand {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: #2b6cb0;
+      margin: 0 0 6px;
+      text-align: center;
+    }
+    h1 {
+      font-size: 21px;
+      line-height: 1.25;
+      margin: 0 0 8px;
+      text-align: center;
+    }
+    .hint {
+      font-size: 14px;
+      line-height: 1.45;
+      color: #4a5568;
+      margin: 0 0 18px;
+      text-align: center;
+    }
+    .actions {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 50px;
+      padding: 12px 14px;
+      border-radius: 12px;
+      font-size: 15px;
+      font-weight: 600;
+      cursor: pointer;
+      border: none;
+      text-align: center;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .btn-camera {
+      background: #2b6cb0;
+      color: #ffffff;
+    }
+    .btn-gallery {
+      background: #edf2f7;
+      color: #1a202c;
+      border: 1px solid #cbd5e0;
+    }
+    .btn-upload {
+      width: 100%;
+      min-height: 54px;
+      background: #2f855a;
+      color: #ffffff;
+      font-size: 16px;
+      margin-top: 14px;
+    }
+    .btn:disabled,
+    .btn.is-disabled {
+      opacity: 0.5;
+      pointer-events: none;
+    }
+    input[type="file"] {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      opacity: 0;
+      overflow: hidden;
+    }
+    .list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-top: 14px;
+    }
+    .item {
+      display: grid;
+      grid-template-columns: 74px 1fr auto;
+      gap: 10px;
+      align-items: center;
+      padding: 8px;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      background: #f8fafc;
+    }
+    .item img {
+      width: 74px;
+      height: 58px;
+      object-fit: cover;
+      border-radius: 8px;
+      background: #e2e8f0;
+    }
+    .item-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+    .item-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: #475569;
+    }
+    .item input[type="text"] {
+      width: 100%;
+      padding: 7px 9px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      font-size: 14px;
+      background: #ffffff;
+      color: #1a202c;
+    }
+    .item-remove {
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+      border: 1px solid #e2e8f0;
+      background: #ffffff;
+      color: #64748b;
+      font-size: 18px;
+      line-height: 1;
+      cursor: pointer;
+    }
+    .status {
+      margin: 14px 0 0;
+      padding: 12px 14px;
+      border-radius: 10px;
+      font-size: 14px;
+      line-height: 1.45;
+      display: none;
+      text-align: center;
+    }
+    .status.is-visible { display: block; }
+    .status.is-info { background: #ebf8ff; color: #2b6cb0; }
+    .status.is-ok { background: #f0fff4; color: #22543d; font-weight: 600; }
+    .status.is-error { background: #fff5f5; color: #c53030; }
+    .tips {
+      margin: 18px 0 0;
+      padding: 0;
+      list-style: none;
+      font-size: 12px;
+      color: #64748b;
+    }
+    .tips li { padding: 2px 0; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <p class="brand">Werkstatt Motion</p>
+    <h1>Fotos für Fahrzeugbericht</h1>
+    <p class="hint">
+      Nimm nacheinander alle gewünschten Fotos auf (z. B. Tacho, FIN, Schaden) oder wähle sie aus
+      der Galerie – und übertrage danach alles auf einmal an deinen PC.
+    </p>
+
+    <div class="actions">
+      <label id="camera-btn" class="btn btn-camera" for="camera-input">
+        <span>Foto aufnehmen</span>
+      </label>
+      <label id="gallery-btn" class="btn btn-gallery" for="gallery-input">
+        <span>Aus Galerie</span>
+      </label>
+    </div>
+
+    <input id="camera-input" type="file" accept="image/*" capture="environment" />
+    <input id="gallery-input" type="file" accept="image/*" multiple />
+
+    <div id="list" class="list"></div>
+
+    <button id="upload-btn" type="button" class="btn btn-upload" disabled>
+      Fotos an PC übertragen
+    </button>
+
+    <p id="status" class="status" role="status" aria-live="polite"></p>
+
+    <ul class="tips">
+      <li>• Übertragung erfolgt nur direkt im lokalen WLAN an deinen PC.</li>
+      <li>• Fotos werden fürs PDF optimiert; Standortdaten (EXIF) werden entfernt.</li>
+    </ul>
+  </main>
+
+  <script>
+    (function () {
+      var cameraInput = document.getElementById("camera-input");
+      var galleryInput = document.getElementById("gallery-input");
+      var cameraBtn = document.getElementById("camera-btn");
+      var galleryBtn = document.getElementById("gallery-btn");
+      var listEl = document.getElementById("list");
+      var uploadBtn = document.getElementById("upload-btn");
+      var statusEl = document.getElementById("status");
+
+      var MAX_PHOTOS = 20;
+      var MAX_SIDE = 1600;
+      var JPEG_QUALITY = 0.84;
+      var basePath = window.location.pathname.replace(/\/$/, "");
+      var photoUrl = basePath + "/photo";
+      var finishUrl = basePath + "/finish";
+
+      var items = [];
+      var uploading = false;
+      var done = false;
+
+      function setStatus(kind, text) {
+        statusEl.className = "status is-visible is-" + kind;
+        statusEl.textContent = text;
+      }
+
+      function clearStatus() {
+        statusEl.className = "status";
+        statusEl.textContent = "";
+      }
+
+      function render() {
+        listEl.innerHTML = "";
+        for (var i = 0; i < items.length; i++) {
+          (function (index) {
+            var item = items[index];
+            var row = document.createElement("div");
+            row.className = "item";
+
+            var img = document.createElement("img");
+            img.src = item.previewUrl;
+            img.alt = "Foto " + (index + 1);
+            row.appendChild(img);
+
+            var meta = document.createElement("div");
+            meta.className = "item-meta";
+
+            var label = document.createElement("span");
+            label.className = "item-label";
+            label.textContent = "Foto " + (index + 1);
+            meta.appendChild(label);
+
+            var captionInput = document.createElement("input");
+            captionInput.type = "text";
+            captionInput.maxLength = 200;
+            captionInput.placeholder = "Bildunterschrift (optional)";
+            captionInput.value = item.caption;
+            captionInput.disabled = uploading || done;
+            captionInput.addEventListener("input", function (event) {
+              item.caption = event.target.value;
+            });
+            meta.appendChild(captionInput);
+
+            row.appendChild(meta);
+
+            var removeBtn = document.createElement("button");
+            removeBtn.type = "button";
+            removeBtn.className = "item-remove";
+            removeBtn.textContent = "×";
+            removeBtn.setAttribute("aria-label", "Foto " + (index + 1) + " entfernen");
+            removeBtn.disabled = uploading || done;
+            removeBtn.addEventListener("click", function () {
+              URL.revokeObjectURL(item.previewUrl);
+              items.splice(index, 1);
+              render();
+            });
+            row.appendChild(removeBtn);
+
+            listEl.appendChild(row);
+          })(i);
+        }
+
+        if (done) {
+          uploadBtn.disabled = true;
+          uploadBtn.textContent = "Übertragung abgeschlossen";
+          cameraBtn.classList.add("is-disabled");
+          galleryBtn.classList.add("is-disabled");
+        } else if (uploading) {
+          uploadBtn.disabled = true;
+          cameraBtn.classList.add("is-disabled");
+          galleryBtn.classList.add("is-disabled");
+        } else {
+          cameraBtn.classList.remove("is-disabled");
+          galleryBtn.classList.remove("is-disabled");
+          uploadBtn.disabled = items.length === 0;
+          uploadBtn.textContent =
+            items.length === 0
+              ? "Fotos an PC übertragen"
+              : items.length === 1
+                ? "1 Foto an PC übertragen"
+                : items.length + " Fotos an PC übertragen";
+        }
+      }
+
+      function addFiles(fileList) {
+        if (uploading || done || !fileList || fileList.length === 0) return;
+        clearStatus();
+        for (var i = 0; i < fileList.length; i++) {
+          if (items.length >= MAX_PHOTOS) {
+            setStatus("info", "Höchstens " + MAX_PHOTOS + " Fotos pro Bericht.");
+            break;
+          }
+          var file = fileList[i];
+          items.push({
+            file: file,
+            caption: "",
+            previewUrl: URL.createObjectURL(file),
+          });
+        }
+        render();
+      }
+
+      cameraInput.addEventListener("change", function () {
+        addFiles(cameraInput.files);
+        cameraInput.value = "";
+      });
+      galleryInput.addEventListener("change", function () {
+        addFiles(galleryInput.files);
+        galleryInput.value = "";
+      });
+
+      function compressImage(file) {
+        return new Promise(function (resolve) {
+          var objectUrl = URL.createObjectURL(file);
+          var img = new Image();
+          img.onload = function () {
+            try {
+              var w = img.naturalWidth || img.width;
+              var h = img.naturalHeight || img.height;
+              var scale = Math.min(1, MAX_SIDE / Math.max(w, h));
+              var canvas = document.createElement("canvas");
+              canvas.width = Math.max(1, Math.round(w * scale));
+              canvas.height = Math.max(1, Math.round(h * scale));
+              var ctx = canvas.getContext("2d");
+              ctx.fillStyle = "#ffffff";
+              ctx.fillRect(0, 0, canvas.width, canvas.height);
+              ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+              canvas.toBlob(
+                function (blob) {
+                  URL.revokeObjectURL(objectUrl);
+                  resolve(blob || file);
+                },
+                "image/jpeg",
+                JPEG_QUALITY
+              );
+            } catch (_err) {
+              URL.revokeObjectURL(objectUrl);
+              resolve(file);
+            }
+          };
+          img.onerror = function () {
+            URL.revokeObjectURL(objectUrl);
+            resolve(file);
+          };
+          img.src = objectUrl;
+        });
+      }
+
+      uploadBtn.addEventListener("click", async function () {
+        if (uploading || done || items.length === 0) return;
+        uploading = true;
+        render();
+
+        var sent = 0;
+        try {
+          for (var i = 0; i < items.length; i++) {
+            setStatus("info", "Übertrage Foto " + (i + 1) + " von " + items.length + " …");
+            var blob = await compressImage(items[i].file);
+            var res = await fetch(photoUrl, {
+              method: "POST",
+              headers: {
+                "Content-Type": blob.type || "image/jpeg",
+                "X-Photo-Caption": encodeURIComponent(items[i].caption || ""),
+              },
+              body: blob,
+            });
+            if (!res.ok) {
+              var msg = await res.text();
+              throw new Error(msg || "Foto " + (i + 1) + " konnte nicht übertragen werden.");
+            }
+            sent += 1;
+          }
+
+          await fetch(finishUrl, { method: "POST" });
+          done = true;
+          uploading = false;
+          render();
+          setStatus(
+            "ok",
+            sent === 1
+              ? "✓ 1 Foto übertragen! Du kannst diese Seite jetzt schließen."
+              : "✓ " + sent + " Fotos übertragen! Du kannst diese Seite jetzt schließen."
+          );
+        } catch (err) {
+          uploading = false;
+          render();
+          setStatus(
+            "error",
+            (err && err.message ? err.message : "Übertragung fehlgeschlagen.") +
+              (sent > 0 ? " (" + sent + " bereits übertragen)" : "")
+          );
+        }
+      });
+
+      render();
+    })();
+  </script>
+</body>
+</html>

@@ -8,23 +8,55 @@ import type {
   CustomerVehicle,
   InvoiceRecipient,
   InvoiceRecipientSuggestion,
+  ReportRoadworthiness,
   VehicleReportDetail,
   VehicleReportDoc,
 } from "../../types";
 import { CustomerAutocomplete } from "../CustomerAutocomplete";
 import { GermanDatePicker } from "../GermanDatePicker";
 import { InfoTip } from "../InfoTip";
-import { TextAreaField, TextField } from "../invoices/fields";
+import { CheckField, SelectField, TextAreaField, TextField } from "../invoices/fields";
 
 interface ReportEditorProps {
   detail: VehicleReportDetail;
   customers: CustomerSuggestion[];
   recipients: InvoiceRecipientSuggestion[];
   onChange: (doc: VehicleReportDoc) => void;
+  onOpenPhonePhotos: () => void;
+  onPickComputerPhotos: () => void;
+  onUpdatePhotoCaption: (photoId: string, caption: string) => void;
+  onDeletePhoto: (photoId: string) => void;
+  photosBusy?: boolean;
   onCustomerSynced?: () => void;
 }
 
 const ADDRESS_PREFIX = "anschrift:";
+
+const ROADWORTHINESS_OPTIONS: ReadonlyArray<{ value: ReportRoadworthiness; label: string }> = [
+  { value: "none", label: "Keine Angabe" },
+  { value: "roadworthy", label: "Fahrbereit" },
+  { value: "limited", label: "Eingeschränkt fahrbereit" },
+  { value: "notRoadworthy", label: "Nicht fahrbereit (Weiterfahrt abgeraten)" },
+];
+
+const FINDING_REPORT_TEMPLATE = [
+  "1. Kundenbeanstandung / Anlass der Untersuchung",
+  "Das Fahrzeug wurde mit folgenden Beanstandungen vorgestellt:",
+  "- ",
+  "",
+  "2. Durchgeführte Prüfungen und Messergebnisse",
+  "Die Untersuchung erfolgte zerstörungsfrei (ohne Zerlegung).",
+  "- Sichtprüfung: ",
+  "- Messwerte / Druckprüfung: ",
+  "- Fehlerspeicher: ",
+  "",
+  "3. Technischer Befund",
+  "Auf Grundlage der oben genannten Prüfergebnisse wurde folgender Schaden festgestellt:",
+  "- ",
+  "",
+  "4. Anlagen / Beweissicherung",
+  "- Fotodokumentation (FIN, Kilometerstand, Schadensbild)",
+].join("\n");
 
 function sameName(left: string, right: string): boolean {
   return left.trim().toLocaleLowerCase("de-DE") === right.trim().toLocaleLowerCase("de-DE");
@@ -71,6 +103,11 @@ export function ReportEditor({
   customers,
   recipients,
   onChange,
+  onOpenPhonePhotos,
+  onPickComputerPhotos,
+  onUpdatePhotoCaption,
+  onDeletePhoto,
+  photosBusy = false,
   onCustomerSynced,
 }: ReportEditorProps) {
   const { customerIdsByName } = useWorkshop();
@@ -532,7 +569,28 @@ export function ReportEditor({
       </section>
 
       <section className="invoice-card" aria-labelledby="report-content-title">
-        <h3 id="report-content-title">Bericht</h3>
+        <div className="invoice-card-heading">
+          <h3 id="report-content-title">Bericht</h3>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            title="Grundgerüst für einen technischen Befundbericht einfügen"
+            onClick={() => {
+              const currentBody = doc.body.trim();
+              const nextBody =
+                currentBody === ""
+                  ? FINDING_REPORT_TEMPLATE
+                  : `${currentBody}\n\n${FINDING_REPORT_TEMPLATE}`;
+              const nextTitle =
+                doc.title.trim() === "" || doc.title.trim() === "Fahrzeugbericht"
+                  ? "Technischer Befundbericht"
+                  : doc.title;
+              onChange({ ...doc, title: nextTitle, body: nextBody });
+            }}
+          >
+            Gliederung einfügen
+          </button>
+        </div>
         <div className="form-grid">
           <TextField
             className="is-grow"
@@ -551,14 +609,135 @@ export function ReportEditor({
               }
             }}
           />
+          <SelectField
+            className="is-grow"
+            label="Fahrbereitschaft"
+            value={doc.roadworthiness}
+            options={ROADWORTHINESS_OPTIONS}
+            hint={
+              <InfoTip label="Fahrbereitschaft">
+                Wird ein Zustand gewählt, erscheint am Ende des Berichts ein deutlich abgesetzter
+                Hinweis-Kasten auf dem PDF.
+              </InfoTip>
+            }
+            onChange={(roadworthiness) => onChange({ ...doc, roadworthiness })}
+          />
         </div>
         <TextAreaField
           label="Berichtstext"
           value={doc.body}
-          rows={12}
-          placeholder="Befund, durchgeführte Arbeiten, Hinweise zum Fahrzeug …"
+          rows={14}
+          placeholder="Befund, durchgeführte Prüfungen, Messwerte und Hinweise zum Fahrzeug …"
+          hint={
+            <InfoTip label="Formatierung im PDF">
+              Nummerierte Überschriften (z. B. „1. Technischer Befund“) werden im PDF automatisch
+              fett gesetzt; Zeilen mit „- “ erscheinen als eingerückte Aufzählung.
+            </InfoTip>
+          }
           onCommit={(body) => onChange({ ...doc, body })}
         />
+        <div className="form-grid">
+          <CheckField
+            label="Unterschrifts- & Stempelblock drucken"
+            checked={doc.showSignature}
+            hint={
+              <InfoTip label="Unterschriftsblock">
+                Setzt Ort, Datum, Unterschriftslinie und Platz für den Firmenstempel untrennbar ans
+                Ende des Berichts.
+              </InfoTip>
+            }
+            onChange={(showSignature) => onChange({ ...doc, showSignature })}
+          />
+          {doc.showSignature && (
+            <TextField
+              className="is-grow"
+              label="Aussteller / Prüfer"
+              value={doc.examiner}
+              placeholder="z. B. Matthias Weber · Service Werkstatt (leer = Betriebsname)"
+              onCommit={(examiner) => onChange({ ...doc, examiner })}
+            />
+          )}
+        </div>
+      </section>
+
+      <section className="invoice-card" aria-labelledby="report-photos-title">
+        <div className="invoice-card-heading">
+          <h3 id="report-photos-title">
+            Foto-Anlage{detail.photos.length > 0 ? ` (${detail.photos.length})` : ""}
+          </h3>
+          <div className="report-photo-actions">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={photosBusy}
+              onClick={onOpenPhonePhotos}
+            >
+              Fotos per Handy (QR)
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={photosBusy}
+              onClick={onPickComputerPhotos}
+            >
+              Vom Computer …
+            </button>
+          </div>
+        </div>
+
+        {detail.photos.length === 0 ? (
+          <p className="customer-empty-note">
+            Noch keine Fotos angehängt. Mit „Fotos per Handy (QR)“ kannst du direkt am Fahrzeug
+            mehrere Fotos (z. B. Tacho, FIN, Schadensbild) aufnehmen und auf einmal übertragen – sie
+            werden automatisch als Foto-Anlage ans Ende des PDFs gedruckt.
+          </p>
+        ) : (
+          <ul className="report-photo-grid" aria-label="Angehängte Fotos">
+            {detail.photos.map((photo, index) => (
+              <li key={photo.id} className="report-photo-card">
+                <div className="report-photo-thumb">
+                  <img
+                    src={photo.dataUrl}
+                    alt={photo.caption || `Foto ${index + 1}`}
+                    draggable={false}
+                  />
+                  <span className="report-photo-index">Foto {index + 1}</span>
+                  <button
+                    type="button"
+                    className="icon-button report-photo-remove"
+                    aria-label={`Foto ${index + 1} entfernen`}
+                    title="Foto entfernen"
+                    disabled={photosBusy}
+                    onClick={() => onDeletePhoto(photo.id)}
+                  >
+                    <svg
+                      aria-hidden="true"
+                      width="14"
+                      height="14"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <path d="M18 6 6 18" />
+                      <path d="m6 6 12 12" />
+                    </svg>
+                  </button>
+                </div>
+                <TextField
+                  label={`Bildunterschrift Foto ${index + 1}`}
+                  hideLabel
+                  value={photo.caption}
+                  maxLength={200}
+                  placeholder="Bildunterschrift (z. B. Tacho / Schaden)"
+                  onCommit={(caption) => onUpdatePhotoCaption(photo.id, caption)}
+                />
+              </li>
+            ))}
+          </ul>
+        )}
       </section>
     </div>
   );

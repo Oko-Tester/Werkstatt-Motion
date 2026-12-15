@@ -26,9 +26,12 @@ use crate::invoice::model::{
     CatalogEntry, InvoiceDetail, InvoiceDoc, InvoiceSettings, InvoiceSettingsView, InvoiceSummary,
     NewDraft, RecipientSuggestion,
 };
+use crate::invoice::report_upload::{
+    ReportPhotoPollStatus, ReportPhotoSessionInfo, ReportPhotoUploadState,
+};
 use crate::invoice::reports::{
     self as vehicle_reports, NewVehicleReport, VehicleReportDetail, VehicleReportDoc,
-    VehicleReportSummary,
+    VehicleReportPhoto, VehicleReportSummary,
 };
 use crate::invoice::store as invoices;
 use crate::keys::{self, KeyMaterial, KeyStore};
@@ -1591,6 +1594,124 @@ pub async fn open_vehicle_report_pdf(
     let path = invoice_files::write_for_opening(&paths.invoices_dir, &name, &bytes)?;
     invoice_files::open_file(&path)?;
     Ok(path.display().to_string())
+}
+
+/// Wählt ein oder mehrere Fotos (PNG/JPEG) vom PC aus und hängt sie an den Bericht an.
+#[tauri::command]
+pub async fn choose_vehicle_report_photos(
+    app: tauri::AppHandle,
+    state: State<'_, Db>,
+    report_id: String,
+) -> Result<VehicleReportDetail, ApiError> {
+    let picked = app
+        .dialog()
+        .file()
+        .add_filter("Bilder", &["png", "jpg", "jpeg"])
+        .blocking_pick_files();
+    let Some(files) = picked else {
+        let state = state.lock()?;
+        return vehicle_reports::get_report(state.conn()?, &report_id);
+    };
+    let mut payloads: Vec<Vec<u8>> = Vec::with_capacity(files.len());
+    for file in files {
+        let path = file
+            .into_path()
+            .map_err(|_| ApiError::invoice("Ungültiger Dateipfad"))?;
+        let bytes = std::fs::read(&path)
+            .map_err(|_| ApiError::invoice("Die Bilddatei konnte nicht gelesen werden"))?;
+        payloads.push(bytes);
+    }
+    let state = state.lock()?;
+    let conn = state.conn()?;
+    for bytes in payloads {
+        vehicle_reports::add_report_photo(conn, &report_id, "", &bytes)?;
+    }
+    vehicle_reports::get_report(conn, &report_id)
+}
+
+#[tauri::command]
+pub fn update_vehicle_report_photo_caption(
+    state: State<'_, Db>,
+    photo_id: String,
+    caption: String,
+) -> Result<VehicleReportPhoto, ApiError> {
+    let state = state.lock()?;
+    vehicle_reports::update_report_photo_caption(state.conn()?, &photo_id, &caption)
+}
+
+#[tauri::command]
+pub fn delete_vehicle_report_photo(
+    state: State<'_, Db>,
+    photo_id: String,
+) -> Result<(), ApiError> {
+    let state = state.lock()?;
+    vehicle_reports::delete_report_photo(state.conn()?, &photo_id)
+}
+
+/// Startet eine temporäre lokale WLAN-Sitzung für den Mehrfach-Foto-Upload vom Handy.
+#[tauri::command]
+pub async fn start_report_photo_session(
+    state: State<'_, Db>,
+    upload: State<'_, ReportPhotoUploadState>,
+    report_id: String,
+) -> Result<ReportPhotoSessionInfo, ApiError> {
+    {
+        let state = state.lock()?;
+        let _ = vehicle_reports::get_report(state.conn()?, &report_id)?;
+    }
+    upload.start_session(report_id).await
+}
+
+/// Übernimmt neu empfangene Handy-Fotos in den Bericht und meldet den aktuellen Stand.
+#[tauri::command]
+pub fn poll_report_photo_session(
+    state: State<'_, Db>,
+    upload: State<'_, ReportPhotoUploadState>,
+    session_id: String,
+) -> Result<ReportPhotoPollStatus, ApiError> {
+    let (report_id, phase, received_count, pending, mut error) = upload.drain_pending(&session_id)?;
+    let mut newly_added = 0usize;
+    if !pending.is_empty() && !report_id.is_empty() {
+        let state = state.lock()?;
+        let conn = state.conn()?;
+        for photo in pending {
+            match vehicle_reports::add_report_photo(conn, &report_id, &photo.caption, &photo.bytes)
+            {
+                Ok(_) => newly_added += 1,
+                Err(err) => {
+                    if error.is_none() {
+                        error = Some(err.message);
+                    }
+                }
+            }
+        }
+    }
+    Ok(ReportPhotoPollStatus {
+        state: phase,
+        received_count,
+        newly_added,
+        error,
+    })
+}
+
+/// Beendet eine laufende Handy-Foto-Sitzung und übernimmt noch wartende Fotos.
+#[tauri::command]
+pub fn cancel_report_photo_session(
+    state: State<'_, Db>,
+    upload: State<'_, ReportPhotoUploadState>,
+    session_id: Option<String>,
+) -> Result<(), ApiError> {
+    if let Some((report_id, pending)) = upload.stop_session(session_id.as_deref())? {
+        if !pending.is_empty() && !report_id.is_empty() {
+            let state = state.lock()?;
+            let conn = state.conn()?;
+            for photo in pending {
+                let _ =
+                    vehicle_reports::add_report_photo(conn, &report_id, &photo.caption, &photo.bytes);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Einstellungen samt nächster Nummer, Logo und Ablageordner.

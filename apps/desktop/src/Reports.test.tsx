@@ -112,4 +112,85 @@ describe("Fahrzeugberichte ohne eigenen Bereich", () => {
     await user.click(screen.getByRole("button", { name: "Rückgängig" }));
     await screen.findByRole("heading", { name: "Fahrzeugbericht" });
   });
+
+  it("fügt die Befundbericht-Gliederung ein und speichert Fahrbereitschaft sowie Aussteller", async () => {
+    installFakeBackend({ invoiceSettings: COMPLETE_INVOICE_SETTINGS });
+    const user = userEvent.setup();
+    render(<App />);
+
+    await screen.findByText("Fahrzeuge");
+    await user.click(screen.getByRole("button", { name: "Rechnungen" }));
+    await user.click(await screen.findByRole("button", { name: "+ Bericht" }));
+    await screen.findByRole("heading", { name: "Fahrzeugbericht" });
+
+    await user.click(screen.getByRole("button", { name: "Gliederung einfügen" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Technischer Befundbericht" })).toBeInTheDocument();
+    });
+    expect((screen.getByLabelText("Berichtstext") as HTMLTextAreaElement).value).toContain(
+      "1. Kundenbeanstandung / Anlass der Untersuchung",
+    );
+
+    await user.selectOptions(screen.getByLabelText("Fahrbereitschaft"), "notRoadworthy");
+    expect(screen.getByLabelText("Fahrbereitschaft")).toHaveValue("notRoadworthy");
+
+    const examinerInput = screen.getByLabelText("Aussteller / Prüfer");
+    await user.type(examinerInput, "Matthias Weber · Service Werkstatt");
+    await user.tab();
+    expect(examinerInput).toHaveValue("Matthias Weber · Service Werkstatt");
+
+    const signatureToggle = screen.getByRole("checkbox", {
+      name: "Unterschrifts- & Stempelblock drucken",
+    });
+    expect(signatureToggle).toBeChecked();
+    await user.click(signatureToggle);
+    expect(screen.queryByLabelText("Aussteller / Prüfer")).not.toBeInTheDocument();
+  });
+
+  it("lädt mehrere Fotos per Handy-QR-Code sowie vom Computer in die Foto-Anlage", async () => {
+    const backend = installFakeBackend({ invoiceSettings: COMPLETE_INVOICE_SETTINGS });
+    const user = userEvent.setup();
+    render(<App />);
+
+    await screen.findByText("Fahrzeuge");
+    await user.click(screen.getByRole("button", { name: "Rechnungen" }));
+    await user.click(await screen.findByRole("button", { name: "+ Bericht" }));
+    await screen.findByRole("heading", { name: "Fahrzeugbericht" });
+
+    // QR-Code-Dialog öffnen.
+    await user.click(screen.getByRole("button", { name: "Fotos per Handy (QR)" }));
+    const dialog = await screen.findByRole("dialog", { name: "Fotos per Handy hinzufügen" });
+    expect(within(dialog).getByAltText("QR-Code für Handy-Fotos")).toBeInTheDocument();
+
+    // Handy schickt zwei Fotos mit Bildunterschriften und schließt ab.
+    backend.invoices.simulateReportPhonePhotos(["Tacho 128.400 km", "Zylinderkopf"], true);
+
+    await waitFor(
+      () => {
+        expect(
+          within(dialog).getByText("2 Fotos wurden in die Foto-Anlage übernommen."),
+        ).toBeInTheDocument();
+      },
+      { timeout: 3000 },
+    );
+
+    await user.click(within(dialog).getByRole("button", { name: "Schließen" }));
+    await screen.findByRole("heading", { name: "Foto-Anlage (2)" });
+    expect(screen.getByLabelText("Bildunterschrift Foto 1")).toHaveValue("Tacho 128.400 km");
+    expect(screen.getByLabelText("Bildunterschrift Foto 2")).toHaveValue("Zylinderkopf");
+
+    // Foto vom Computer ergänzen und Bildunterschrift bearbeiten.
+    await user.click(screen.getByRole("button", { name: "Vom Computer …" }));
+    await screen.findByRole("heading", { name: "Foto-Anlage (3)" });
+
+    const caption3 = screen.getByLabelText("Bildunterschrift Foto 3");
+    await user.type(caption3, "FIN Typenschild");
+    await user.tab();
+    expect(caption3).toHaveValue("FIN Typenschild");
+
+    // Ein Foto wieder entfernen.
+    await user.click(screen.getByRole("button", { name: "Foto 1 entfernen" }));
+    await screen.findByRole("heading", { name: "Foto-Anlage (2)" });
+  });
 });

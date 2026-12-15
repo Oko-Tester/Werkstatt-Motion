@@ -7,6 +7,10 @@ use crate::error::ApiError;
 pub const MAX_LOGO_BYTES: usize = 1_000_000;
 pub const MAX_LOGO_SIDE: u32 = 2500;
 
+/// Obergrenzen für Fotos in der Foto-Anlage eines Fahrzeugberichts.
+pub const MAX_PHOTO_BYTES: usize = 5_000_000;
+pub const MAX_PHOTO_SIDE: u32 = 4096;
+
 pub const MIME_PNG: &str = "image/png";
 pub const MIME_JPEG: &str = "image/jpeg";
 
@@ -53,10 +57,25 @@ const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 
 /// Erkennt das Format und liest die Maße, ohne das Bild zu entpacken.
 pub fn inspect(data: &[u8]) -> Result<ImageInfo, ApiError> {
-    if data.len() > MAX_LOGO_BYTES {
+    inspect_with_limits(data, "logo", MAX_LOGO_BYTES, MAX_LOGO_SIDE, "1 MB")
+}
+
+/// Prüft ein Foto für die Foto-Anlage eines Fahrzeugberichts (PNG oder JPEG, bis 5 MB).
+pub fn inspect_photo(data: &[u8]) -> Result<ImageInfo, ApiError> {
+    inspect_with_limits(data, "photos", MAX_PHOTO_BYTES, MAX_PHOTO_SIDE, "5 MB")
+}
+
+fn inspect_with_limits(
+    data: &[u8],
+    field: &str,
+    max_bytes: usize,
+    max_side: u32,
+    max_mb_label: &str,
+) -> Result<ImageInfo, ApiError> {
+    if data.len() > max_bytes {
         return Err(ApiError::validation(
-            "logo",
-            "Das Bild ist zu groß. Bitte eine Datei mit höchstens 1 MB wählen.",
+            field,
+            &format!("Das Bild ist zu groß. Bitte eine Datei mit höchstens {max_mb_label} wählen."),
         ));
     }
     let info = if data.starts_with(&PNG_SIGNATURE) {
@@ -66,20 +85,28 @@ pub fn inspect(data: &[u8]) -> Result<ImageInfo, ApiError> {
     } else {
         None
     }
-    .ok_or_else(unreadable)?;
+    .ok_or_else(|| {
+        ApiError::validation(
+            field,
+            "Das Bild konnte nicht gelesen werden. Bitte ein PNG oder JPEG wählen.",
+        )
+    })?;
 
     if info.width == 0 || info.height == 0 {
-        return Err(unreadable());
-    }
-    if info.width > MAX_LOGO_SIDE || info.height > MAX_LOGO_SIDE {
         return Err(ApiError::validation(
-            "logo",
-            "Das Bild hat zu viele Bildpunkte. Bitte höchstens 2500 × 2500 wählen.",
+            field,
+            "Das Bild konnte nicht gelesen werden. Bitte ein PNG oder JPEG wählen.",
+        ));
+    }
+    if info.width > max_side || info.height > max_side {
+        return Err(ApiError::validation(
+            field,
+            &format!("Das Bild hat zu viele Bildpunkte. Bitte höchstens {max_side} × {max_side} wählen."),
         ));
     }
     if info.kind == ImageKind::Jpeg && info.components != 1 && info.components != 3 {
         return Err(ApiError::validation(
-            "logo",
+            field,
             "Dieses JPEG nutzt Druckfarben (CMYK). Bitte als RGB oder PNG speichern.",
         ));
     }

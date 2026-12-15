@@ -21,6 +21,8 @@ import type {
   InvoiceSettingsView,
   InvoiceSummary,
   Payment,
+  ReportPhotoPollStatus,
+  ReportPhotoSessionInfo,
   ScanPollStatus,
   ScanSessionInfo,
   ScannerStatus,
@@ -31,6 +33,7 @@ import type {
   VehicleHistory,
   VehicleReportDetail,
   VehicleReportDoc,
+  VehicleReportPhoto,
   VehicleReportSummary,
   VehicleStatusField,
 } from "./types";
@@ -545,6 +548,35 @@ export function saveVehicleReportPdf(id: string): Promise<SavedFile> {
 
 export function openVehicleReportPdf(id: string): Promise<string> {
   return invoke("open_vehicle_report_pdf", { id });
+}
+
+/** Öffnet den nativen Datei-Dialog für ein oder mehrere Fotos der Foto-Anlage. */
+export function chooseVehicleReportPhotos(reportId: string): Promise<VehicleReportDetail> {
+  return invoke("choose_vehicle_report_photos", { reportId });
+}
+
+export function updateVehicleReportPhotoCaption(
+  photoId: string,
+  caption: string,
+): Promise<VehicleReportPhoto> {
+  return invoke("update_vehicle_report_photo_caption", { photoId, caption });
+}
+
+export function deleteVehicleReportPhoto(photoId: string): Promise<void> {
+  return invoke("delete_vehicle_report_photo", { photoId });
+}
+
+/** Startet eine lokale WLAN-Sitzung (QR-Code) für den Mehrfach-Foto-Upload vom Handy. */
+export function startReportPhotoSession(reportId: string): Promise<ReportPhotoSessionInfo> {
+  return invoke("start_report_photo_session", { reportId });
+}
+
+export function pollReportPhotoSession(sessionId: string): Promise<ReportPhotoPollStatus> {
+  return invoke("poll_report_photo_session", { sessionId });
+}
+
+export function cancelReportPhotoSession(sessionId?: string): Promise<void> {
+  return invoke("cancel_report_photo_session", { sessionId: sessionId ?? null });
 }
 
 // ---------- Kundenverzeichnis ----------
