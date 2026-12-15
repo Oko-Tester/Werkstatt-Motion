@@ -401,6 +401,35 @@ export interface InvoiceRecipientSuggestion {
   city: string;
 }
 
+// ---------- Fahrzeugberichte ----------
+
+export interface VehicleReportDoc {
+  recipient: InvoiceRecipient;
+  vehicle: InvoiceVehicle;
+  /** Berichtsdatum `YYYY-MM-DD`. */
+  reportDate: string;
+  /** Überschrift auf dem Dokument (Standard: „Fahrzeugbericht“). */
+  title: string;
+  /** Freier Berichtstext. */
+  body: string;
+}
+
+export interface VehicleReportSummary {
+  id: string;
+  vehicleId: string | null;
+  customerName: string;
+  vehicleName: string;
+  licensePlate: string;
+  reportDate: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface VehicleReportDetail extends VehicleReportSummary {
+  doc: VehicleReportDoc;
+}
+
 // ---------- Kundenverzeichnis ----------
 
 /** Stammdaten eines Kunden. */
@@ -454,6 +483,7 @@ export interface CustomerDetail {
   customer: Customer;
   vehicles: CustomerVehicle[];
   invoices: InvoiceSummary[];
+  reports: VehicleReportSummary[];
   openPayments: Payment[];
 }
 

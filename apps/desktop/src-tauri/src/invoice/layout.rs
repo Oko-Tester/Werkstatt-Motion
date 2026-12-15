@@ -14,6 +14,7 @@ use super::image::{self, ImageKind};
 use super::model::{
     InvoiceDoc, InvoiceItem, InvoiceKind, InvoiceSettings, LogoAsset, PaymentMethod, TaxMode,
 };
+use super::reports::{VehicleReportDoc, DEFAULT_REPORT_TITLE};
 use super::store::{format_iban, is_blank_item};
 
 /// Stand des Satzes. Ändert sich das Aussehen einer Rechnung, zählt diese Zahl hoch.
@@ -125,6 +126,15 @@ pub struct RenderSource {
     pub cancels: Option<(String, String)>,
     pub logo: Option<LogoAsset>,
     pub issued_at: Option<String>,
+}
+
+/// Alles, was zum Setzen eines Fahrzeugberichts nötig ist.
+#[derive(Debug, Clone)]
+pub struct ReportRenderSource {
+    pub doc: VehicleReportDoc,
+    pub issuer: InvoiceSettings,
+    pub logo: Option<LogoAsset>,
+    pub updated_at: Option<String>,
 }
 
 // ---------- Maße der Seite ----------
@@ -1207,6 +1217,167 @@ pub fn layout(src: &RenderSource) -> Document {
         title,
         author: src.issuer.company_name.clone(),
         created_at: src.issued_at.clone(),
+    }
+}
+
+/// Setzt einen Fahrzeugbericht im gleichen DIN-5008-Geschäftsbrief-Satz wie eine
+/// Rechnung – mit Briefkopf, Anschrift, Fahrzeugzeile und freiem Text statt
+/// Positionstabelle, Summen und Zahlungsblock.
+pub fn layout_report(src: &ReportRenderSource) -> Document {
+    let report_title = if src.doc.title.trim().is_empty() {
+        DEFAULT_REPORT_TITLE.to_string()
+    } else {
+        src.doc.title.trim().to_string()
+    };
+
+    // Für die gemeinsame Satz-Infrastruktur (Briefkopf, Fahrzeugzeile, Fußzeile)
+    // verwenden wir einen Builder ohne Positionen und ohne Wasserzeichen.
+    let synthetic = RenderSource {
+        kind: InvoiceKind::Invoice,
+        number: Some(String::new()),
+        watermark: None,
+        doc: InvoiceDoc {
+            recipient: src.doc.recipient.clone(),
+            vehicle: src.doc.vehicle.clone(),
+            invoice_date: src.doc.report_date.clone(),
+            service_date: src.doc.report_date.clone(),
+            ..InvoiceDoc::default()
+        },
+        issuer: src.issuer.clone(),
+        due_date: None,
+        cancels: None,
+        logo: src.logo.clone(),
+        issued_at: src.updated_at.clone(),
+    };
+
+    let mut builder = Builder::new(&synthetic);
+    let issuer = &src.issuer;
+
+    // Briefkopf (Logo oben rechts oder Firmenname oben links).
+    let logo_dims = src.logo.as_ref().and_then(|logo| {
+        let info = image::inspect(&logo.data).ok()?;
+        Some((info.width as f32, info.height as f32))
+    });
+    match logo_dims {
+        Some((pixel_width, pixel_height)) => {
+            let scale = (mm(62.0) / pixel_width).min(mm(24.0) / pixel_height);
+            let width = pixel_width * scale;
+            let height = pixel_height * scale;
+            builder.push(Op::Logo {
+                x: right() - width,
+                y: mm(12.0),
+                width,
+                height,
+            });
+        }
+        None => {
+            let name = ellipsize(&issuer.company_name, FontId::Bold, 17.0, content_width());
+            let accent = builder.accent;
+            builder.text(left(), mm(22.0), 17.0, FontId::Bold, accent, &name);
+            let extra = ellipsize(&issuer.company_extra, FontId::Regular, 9.0, content_width());
+            builder.text(left(), mm(27.5), 9.0, FontId::Regular, MUTED, &extra);
+        }
+    }
+
+    // Absenderzeile über der Anschrift (DIN 5008 Fenster).
+    let window = mm(80.0);
+    let sender = join_nonempty(
+        &[
+            &issuer.company_name,
+            &issuer.street,
+            &join_nonempty(&[&issuer.zip, &issuer.city], " "),
+        ],
+        " · ",
+    );
+    if !sender.is_empty() {
+        let sender = ellipsize(&sender, FontId::Regular, 6.8, window);
+        let width = text_width(&sender, FontId::Regular, 6.8);
+        builder.text(left(), mm(49.0), 6.8, FontId::Regular, MUTED, &sender);
+        builder.line(left(), mm(50.2), left() + width, mm(50.2), 0.3, MARK);
+    }
+
+    // Anschrift des Kunden.
+    let recipient = &src.doc.recipient;
+    let city = join_nonempty(&[&recipient.zip, &recipient.city], " ");
+    let mut baseline = mm(56.5);
+    for line in [&recipient.name, &recipient.extra, &recipient.street, &city] {
+        if line.is_empty() {
+            continue;
+        }
+        let line = ellipsize(line, FontId::Regular, 10.5, window);
+        builder.text(left(), baseline, 10.5, FontId::Regular, INK, &line);
+        baseline += 14.0;
+    }
+
+    // Datum rechts neben der Anschrift.
+    let label_x = mm(125.0);
+    let label = "Datum";
+    let date_text = dates::german(&src.doc.report_date);
+    builder.text(label_x, mm(56.5), 8.5, FontId::Regular, MUTED, label);
+    let room = right() - label_x - text_width(label, FontId::Regular, 8.5) - mm(3.0);
+    let date_text = ellipsize(&date_text, FontId::Regular, BODY, room);
+    builder.text_right(right(), mm(56.5), BODY, FontId::Regular, INK, &date_text);
+
+    // Falzmarken und Lochmarke am linken Rand.
+    for (position, length) in [(105.0, 4.0), (148.5, 6.0), (210.0, 4.0)] {
+        builder.line(
+            mm(4.0),
+            mm(position),
+            mm(4.0 + length),
+            mm(position),
+            0.3,
+            MARK,
+        );
+    }
+
+    // Überschrift + Akzentbalken.
+    let title_baseline = mm(101.0);
+    let heading = ellipsize(&report_title, FontId::Bold, 17.0, content_width());
+    builder.text(left(), title_baseline, 17.0, FontId::Bold, INK, &heading);
+    let accent = builder.accent;
+    builder.rect(left(), title_baseline + 5.0, 34.0, 2.2, accent);
+    builder.y = title_baseline + 5.0 + 2.2 + mm(6.0);
+
+    // Fahrzeugzeile (Marke/Modell, Kennzeichen, FIN, Erstzulassung, km-Stand).
+    builder.vehicle_strip();
+
+    // Freier Berichtstext – bei Bedarf automatisch auf Folgeseiten umgebrochen.
+    if !src.doc.body.is_empty() {
+        let header_text = ellipsize(
+            &join_nonempty(&[&report_title, &src.doc.recipient.name], " · "),
+            FontId::Regular,
+            SMALL,
+            content_width(),
+        );
+        for line in wrap(&src.doc.body, FontId::Regular, BODY, content_width()) {
+            if builder.y + BODY_LEADING > content_bottom() {
+                builder.pages.push(Page::default());
+                builder.text(left(), mm(15.0), SMALL, FontId::Regular, MUTED, &header_text);
+                builder.line(left(), mm(18.0), right(), mm(18.0), 0.5, RULE);
+                builder.y = mm(25.0);
+            }
+            let baseline = builder.y + BODY * 0.86;
+            builder.text(left(), baseline, BODY, FontId::Regular, INK, &line);
+            builder.y += BODY_LEADING;
+        }
+    }
+
+    let logo = src.logo.as_ref().and_then(|logo| {
+        let info = image::inspect(&logo.data).ok()?;
+        Some(LogoImage {
+            kind: info.kind,
+            data: logo.data.clone(),
+            pixel_width: info.width,
+            pixel_height: info.height,
+            components: info.components,
+        })
+    });
+    Document {
+        pages: builder.finish(),
+        logo,
+        title: report_title,
+        author: src.issuer.company_name.clone(),
+        created_at: src.updated_at.clone(),
     }
 }
 

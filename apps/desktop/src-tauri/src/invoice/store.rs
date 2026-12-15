@@ -820,7 +820,7 @@ fn open_payments_of_vehicle(conn: &Connection, vehicle_id: &str) -> Result<Vec<P
 }
 
 /// Die Anschrift dieses Kunden: zuerst aus dem Kundenverzeichnis, sonst aus früheren Rechnungen.
-fn known_recipient(conn: &Connection, name: &str) -> Result<Option<Recipient>, ApiError> {
+pub(super) fn known_recipient(conn: &Connection, name: &str) -> Result<Option<Recipient>, ApiError> {
     if let Some(customer) = crate::customers::find_by_name(conn, name)? {
         if !customer.street.is_empty() || !customer.city.is_empty() || !customer.extra.is_empty() {
             return Ok(Some(customer.as_recipient()));
@@ -839,7 +839,7 @@ fn known_recipient(conn: &Connection, name: &str) -> Result<Option<Recipient>, A
 }
 
 /// Die FIN, die zu diesem Fahrzeug schon einmal auf einer Rechnung stand.
-fn known_vin(
+pub(super) fn known_vin(
     conn: &Connection,
     vehicle_id: Option<&str>,
     license_plate: &str,

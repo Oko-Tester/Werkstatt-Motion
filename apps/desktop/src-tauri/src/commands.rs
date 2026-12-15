@@ -26,6 +26,10 @@ use crate::invoice::model::{
     CatalogEntry, InvoiceDetail, InvoiceDoc, InvoiceSettings, InvoiceSettingsView, InvoiceSummary,
     NewDraft, RecipientSuggestion,
 };
+use crate::invoice::reports::{
+    self as vehicle_reports, NewVehicleReport, VehicleReportDetail, VehicleReportDoc,
+    VehicleReportSummary,
+};
 use crate::invoice::store as invoices;
 use crate::keys::{self, KeyMaterial, KeyStore};
 use crate::models::{
@@ -1475,6 +1479,114 @@ pub async fn open_invoice_pdf(
     let (name, bytes) = {
         let state = state.lock()?;
         invoice::render_pdf(state.conn()?, &id)?
+    };
+    let path = invoice_files::write_for_opening(&paths.invoices_dir, &name, &bytes)?;
+    invoice_files::open_file(&path)?;
+    Ok(path.display().to_string())
+}
+
+// ---------- Fahrzeugberichte ----------
+
+#[tauri::command]
+pub fn list_vehicle_reports(state: State<'_, Db>) -> Result<Vec<VehicleReportSummary>, ApiError> {
+    let state = state.lock()?;
+    vehicle_reports::list_reports(state.conn()?)
+}
+
+#[tauri::command]
+pub fn get_vehicle_report(state: State<'_, Db>, id: String) -> Result<VehicleReportDetail, ApiError> {
+    let state = state.lock()?;
+    vehicle_reports::get_report(state.conn()?, &id)
+}
+
+#[tauri::command]
+pub fn create_vehicle_report(
+    state: State<'_, Db>,
+    input: Option<NewVehicleReport>,
+) -> Result<VehicleReportDetail, ApiError> {
+    let state = state.lock()?;
+    vehicle_reports::create_report(state.conn()?, input.unwrap_or_default())
+}
+
+#[tauri::command]
+pub fn update_vehicle_report(
+    state: State<'_, Db>,
+    id: String,
+    doc: VehicleReportDoc,
+) -> Result<VehicleReportDetail, ApiError> {
+    let state = state.lock()?;
+    vehicle_reports::update_report(state.conn()?, &id, doc)
+}
+
+#[tauri::command]
+pub fn discard_vehicle_report(state: State<'_, Db>, id: String) -> Result<(), ApiError> {
+    let state = state.lock()?;
+    vehicle_reports::discard_report(state.conn()?, &id)
+}
+
+#[tauri::command]
+pub fn restore_vehicle_report(
+    state: State<'_, Db>,
+    id: String,
+) -> Result<VehicleReportDetail, ApiError> {
+    let state = state.lock()?;
+    vehicle_reports::restore_report(state.conn()?, &id)
+}
+
+/// Die Seiten eines Fahrzeugberichts als Vorschau (SVG, Base64).
+#[tauri::command]
+pub async fn preview_vehicle_report(
+    state: State<'_, Db>,
+    id: String,
+) -> Result<Vec<String>, ApiError> {
+    let state = state.lock()?;
+    invoice::render_report_preview(state.conn()?, &id)
+}
+
+/// Speichert den Fahrzeugbericht als PDF über den nativen Speichern-Dialog.
+#[tauri::command]
+pub async fn save_vehicle_report_pdf(
+    app: tauri::AppHandle,
+    state: State<'_, Db>,
+    id: String,
+) -> Result<SavedFile, ApiError> {
+    let (name, bytes) = {
+        let state = state.lock()?;
+        invoice::render_report_pdf(state.conn()?, &id)?
+    };
+    let picked = app
+        .dialog()
+        .file()
+        .add_filter("PDF", &["pdf"])
+        .set_file_name(&name)
+        .blocking_save_file();
+    let Some(file_path) = picked else {
+        return Ok(SavedFile {
+            saved: false,
+            path: None,
+        });
+    };
+    let path = file_path
+        .into_path()
+        .map_err(|_| ApiError::invoice("Ungültiger Speicherort"))?;
+    std::fs::write(&path, bytes)
+        .map_err(|_| ApiError::invoice("Die PDF-Datei konnte nicht geschrieben werden"))?;
+    Ok(SavedFile {
+        saved: true,
+        path: Some(path.display().to_string()),
+    })
+}
+
+/// Öffnet den Fahrzeugbericht im PDF-Programm des Rechners, zum Ansehen und Drucken.
+#[tauri::command]
+pub async fn open_vehicle_report_pdf(
+    state: State<'_, Db>,
+    paths: State<'_, StoragePaths>,
+    id: String,
+) -> Result<String, ApiError> {
+    let (name, bytes) = {
+        let state = state.lock()?;
+        invoice::render_report_pdf(state.conn()?, &id)?
     };
     let path = invoice_files::write_for_opening(&paths.invoices_dir, &name, &bytes)?;
     invoice_files::open_file(&path)?;

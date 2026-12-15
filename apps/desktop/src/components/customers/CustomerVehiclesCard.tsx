@@ -145,6 +145,8 @@ interface CustomerVehiclesCardProps {
   vehicles: CustomerVehicle[];
   onReload: () => Promise<void>;
   onStartInvoice: (customerVehicleId: string) => void;
+  /** Startet einen Fahrzeugbericht für dieses Stammfahrzeug. */
+  onStartReport?: (customerVehicleId: string) => void;
   /** Übernimmt das Stammfahrzeug direkt in die aktive Werkstattliste. */
   onAddToWorkshop?: (vehicle: CustomerVehicle) => void;
 }
@@ -158,6 +160,7 @@ export function CustomerVehiclesCard({
   vehicles,
   onReload,
   onStartInvoice,
+  onStartReport,
   onAddToWorkshop,
 }: CustomerVehiclesCardProps) {
   const { showUndo, clearUndo, showNotice } = useFeedback();
@@ -323,6 +326,16 @@ export function CustomerVehiclesCard({
                   >
                     Rechnung
                   </button>
+                  {onStartReport !== undefined && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={busy}
+                      onClick={() => onStartReport(vehicle.id)}
+                    >
+                      Bericht
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn btn-secondary btn-sm"

@@ -11,6 +11,8 @@ interface InvoiceBridgeDeps {
   openArea: (id: string) => void;
   /** Lädt die offenen Zahlungen neu, nachdem eine Rechnung sie verändert hat. */
   refreshPayments: () => Promise<void>;
+  /** Schließt einen eventuell geöffneten Bericht, wenn eine Rechnung geöffnet wird. */
+  onOpenInvoice?: () => void;
 }
 
 interface FinishedVehicle {
@@ -24,13 +26,19 @@ interface FinishedVehicle {
  * führt sie zur passenden Rechnung. Welche Rechnung offen ist, bleibt über einen
  * Bereichswechsel hinweg erhalten.
  */
-export function useInvoiceBridge({ feedback, openArea, refreshPayments }: InvoiceBridgeDeps) {
+export function useInvoiceBridge({
+  feedback,
+  openArea,
+  refreshPayments,
+  onOpenInvoice,
+}: InvoiceBridgeDeps) {
   const [openId, setOpenId] = useState<string | null>(null);
   const [autoDraftOnDone, setAutoDraftOnDone] = useState(false);
   const autoDraftRef = useRef(autoDraftOnDone);
   autoDraftRef.current = autoDraftOnDone;
 
   function open(id: string) {
+    onOpenInvoice?.();
     setOpenId(id);
     openArea(INVOICES_AREA_ID);
   }

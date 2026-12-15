@@ -29,6 +29,9 @@ import type {
   Vehicle,
   VehicleColumnId,
   VehicleHistory,
+  VehicleReportDetail,
+  VehicleReportDoc,
+  VehicleReportSummary,
   VehicleStatusField,
 } from "./types";
 
@@ -492,6 +495,56 @@ export function listInvoiceCatalog(): Promise<InvoiceCatalogEntry[]> {
 
 export function listInvoiceRecipients(): Promise<InvoiceRecipientSuggestion[]> {
   return invoke("list_invoice_recipients");
+}
+
+// ---------- Fahrzeugberichte ----------
+
+export interface NewVehicleReportInput {
+  customerId?: string;
+  customerVehicleId?: string;
+  vehicleId?: string;
+  copyOf?: string;
+}
+
+export function listVehicleReports(): Promise<VehicleReportSummary[]> {
+  return invoke("list_vehicle_reports");
+}
+
+export function getVehicleReport(id: string): Promise<VehicleReportDetail> {
+  return invoke("get_vehicle_report", { id });
+}
+
+export function createVehicleReport(
+  input?: NewVehicleReportInput,
+): Promise<VehicleReportDetail> {
+  return invoke("create_vehicle_report", { input: input ?? {} });
+}
+
+export function updateVehicleReport(
+  id: string,
+  doc: VehicleReportDoc,
+): Promise<VehicleReportDetail> {
+  return invoke("update_vehicle_report", { id, doc });
+}
+
+export function discardVehicleReport(id: string): Promise<void> {
+  return invoke("discard_vehicle_report", { id });
+}
+
+export function restoreVehicleReport(id: string): Promise<VehicleReportDetail> {
+  return invoke("restore_vehicle_report", { id });
+}
+
+export function previewVehicleReport(id: string): Promise<string[]> {
+  return invoke("preview_vehicle_report", { id });
+}
+
+export function saveVehicleReportPdf(id: string): Promise<SavedFile> {
+  return invoke("save_vehicle_report_pdf", { id });
+}
+
+export function openVehicleReportPdf(id: string): Promise<string> {
+  return invoke("open_vehicle_report_pdf", { id });
 }
 
 // ---------- Kundenverzeichnis ----------

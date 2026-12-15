@@ -15,6 +15,7 @@ pub mod layout;
 pub mod model;
 pub mod numbering;
 pub mod pdf;
+pub mod reports;
 pub mod store;
 pub mod svg;
 
@@ -44,6 +45,20 @@ pub fn render_preview(conn: &Connection, id: &str) -> Result<Vec<String>, ApiErr
 pub fn render_sample(conn: &Connection) -> Result<Vec<String>, ApiError> {
     let source = store::sample_source(conn)?;
     Ok(svg::pages_base64(&layout::layout(&source)))
+}
+
+/// Das PDF eines Fahrzeugberichts samt passendem Dateinamen.
+pub fn render_report_pdf(conn: &Connection, id: &str) -> Result<(String, Vec<u8>), ApiError> {
+    let source = reports::render_source(conn, id)?;
+    let name = reports::file_name(&source.doc);
+    let bytes = pdf::write_pdf(&layout::layout_report(&source))?;
+    Ok((name, bytes))
+}
+
+/// Die Seiten eines Fahrzeugberichts als Vorschau (SVG, Base64).
+pub fn render_report_preview(conn: &Connection, id: &str) -> Result<Vec<String>, ApiError> {
+    let source = reports::render_source(conn, id)?;
+    Ok(svg::pages_base64(&layout::layout_report(&source)))
 }
 
 #[cfg(test)]

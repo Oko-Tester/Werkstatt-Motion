@@ -26,6 +26,7 @@ export function VehiclesPage() {
     payments,
     customers,
     invoices,
+    reports,
     secret,
     draftSupport,
     customerSuggestions,
@@ -106,6 +107,7 @@ export function VehiclesPage() {
           onToggleStatus={vehicles.toggleStatus}
           onArchive={vehicles.archive}
           onInvoice={(id) => void invoices.startFromVehicle(id)}
+          onReport={(id) => void reports.startFromVehicle(id)}
           onDraftRowLeave={vehicles.onDraftRowLeave}
           onMove={vehicles.move}
           onColumnOrderChange={vehicles.changeColumnOrder}

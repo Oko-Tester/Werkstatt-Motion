@@ -13,6 +13,7 @@ use crate::error::ApiError;
 use crate::invoice::model::{
     InvoiceDoc, InvoiceSummary, Recipient, VehicleInfo, MAX_LINE_CHARS, MAX_TEXT_CHARS,
 };
+use crate::invoice::reports::VehicleReportSummary;
 use crate::invoice::store::{clean_line, clean_text};
 use crate::models::Payment;
 
@@ -97,13 +98,14 @@ pub struct CustomerVehicleInput {
     pub note: String,
 }
 
-/// Kundenakte: Stammdaten zusammen mit allen Stammfahrzeugen, Rechnungen und offenen Zahlungen.
+/// Kundenakte: Stammdaten zusammen mit allen Stammfahrzeugen, Rechnungen, Berichten und offenen Zahlungen.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomerDetail {
     pub customer: Customer,
     pub vehicles: Vec<CustomerVehicle>,
     pub invoices: Vec<InvoiceSummary>,
+    pub reports: Vec<VehicleReportSummary>,
     pub open_payments: Vec<Payment>,
 }
 
@@ -784,6 +786,11 @@ pub fn get_customer(conn: &Connection, id: &str) -> Result<CustomerDetail, ApiEr
         .filter(|invoice| keys.contains(&name_key(&invoice.customer_name)))
         .collect();
 
+    let reports: Vec<VehicleReportSummary> = crate::invoice::reports::list_reports(conn)?
+        .into_iter()
+        .filter(|report| keys.contains(&name_key(&report.customer_name)))
+        .collect();
+
     let open_payments: Vec<Payment> = db::list_open_payments(conn)?
         .into_iter()
         .filter(|payment| keys.contains(&name_key(&payment.customer_name)))
@@ -793,6 +800,7 @@ pub fn get_customer(conn: &Connection, id: &str) -> Result<CustomerDetail, ApiEr
         customer,
         vehicles,
         invoices,
+        reports,
         open_payments,
     })
 }

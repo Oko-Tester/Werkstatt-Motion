@@ -16,6 +16,9 @@ import type {
   InvoiceTotals,
   Payment,
   Vehicle,
+  VehicleReportDetail,
+  VehicleReportDoc,
+  VehicleReportSummary,
 } from "../types";
 
 /**
@@ -122,8 +125,8 @@ function validation(field: string, message: string): ApiError {
   return { code: "validation", message, field };
 }
 
-function notFound(): ApiError {
-  return { code: "not_found", message: "Rechnung nicht gefunden" };
+function notFound(message = "Rechnung nicht gefunden"): ApiError {
+  return { code: "not_found", message };
 }
 
 function cleanLine(value: unknown, max = 120): string {
@@ -313,6 +316,11 @@ export function createFakeInvoices(deps: Deps): FakeInvoices {
   const { vehicles, payments, customers, customerVehicles, nextId, nextTimestamp, takeCancel } =
     deps;
   const list: FakeInvoice[] = [];
+  const reports: Array<{
+    summary: VehicleReportSummary;
+    doc: VehicleReportDoc;
+    discarded: boolean;
+  }> = [];
   const state = {
     settings: { ...DEFAULT_INVOICE_SETTINGS, ...deps.settings } as InvoiceSettings,
     logo: null as string | null,
@@ -1148,6 +1156,231 @@ export function createFakeInvoices(deps: Deps): FakeInvoices {
         };
       case "list_invoice_recipients":
         return { result: recipients() };
+      case "list_vehicle_reports":
+        return {
+          result: reports
+            .filter((entry) => !entry.discarded)
+            .slice()
+            .sort((left, right) => right.summary.updatedAt.localeCompare(left.summary.updatedAt))
+            .map((entry) => ({ ...entry.summary })),
+        };
+      case "get_vehicle_report": {
+        const id = String(args.id ?? "");
+        const report = reports.find((entry) => entry.summary.id === id && !entry.discarded);
+        if (!report) throw notFound("Fahrzeugbericht nicht gefunden");
+        return {
+          result: { ...report.summary, doc: structuredClone(report.doc) } as VehicleReportDetail,
+        };
+      }
+      case "create_vehicle_report": {
+        const input = (args.input ?? {}) as {
+          customerId?: string;
+          customerVehicleId?: string;
+          vehicleId?: string;
+          copyOf?: string;
+        };
+        const timestamp = nextTimestamp();
+        const doc: VehicleReportDoc = {
+          recipient: { name: "", extra: "", street: "", zip: "", city: "" },
+          vehicle: { name: "", licensePlate: "", vin: "", firstRegistration: "", mileage: "" },
+          reportDate: today(),
+          title: "Fahrzeugbericht",
+          body: "",
+        };
+        let vehicleId: string | null = null;
+        if (input.copyOf) {
+          const source = reports.find(
+            (entry) => entry.summary.id === input.copyOf && !entry.discarded,
+          );
+          if (!source) throw notFound("Fahrzeugbericht nicht gefunden");
+          vehicleId = source.summary.vehicleId;
+          doc.recipient = { ...source.doc.recipient };
+          doc.vehicle = { ...source.doc.vehicle };
+          doc.title = source.doc.title;
+          doc.body = source.doc.body;
+        } else if (input.vehicleId) {
+          const vehicle = vehicles.find((entry) => entry.id === input.vehicleId);
+          if (!vehicle) throw notFound("Fahrzeug nicht gefunden");
+          vehicleId = vehicle.id;
+          doc.recipient.name = vehicle.customerName;
+          doc.vehicle.name = vehicle.vehicleName;
+          doc.vehicle.licensePlate = vehicle.licensePlate;
+        } else if (input.customerVehicleId) {
+          const vehicle = customerVehicles.find((entry) => entry.id === input.customerVehicleId);
+          if (!vehicle) throw notFound("Fahrzeug nicht gefunden");
+          const customer = customers.find((entry) => entry.id === vehicle.customerId);
+          if (customer) {
+            doc.recipient = {
+              name: customer.name,
+              extra: customer.extra,
+              street: customer.street,
+              zip: customer.zip,
+              city: customer.city,
+            };
+          }
+          doc.vehicle = {
+            name: vehicle.vehicleName,
+            licensePlate: vehicle.licensePlate,
+            vin: vehicle.vin,
+            firstRegistration: vehicle.firstRegistration,
+            mileage: "",
+          };
+        } else if (input.customerId) {
+          const customer = customers.find((entry) => entry.id === input.customerId);
+          if (!customer) throw notFound("Kunde nicht gefunden");
+          doc.recipient = {
+            name: customer.name,
+            extra: customer.extra,
+            street: customer.street,
+            zip: customer.zip,
+            city: customer.city,
+          };
+          const owned = customerVehicles.filter(
+            (entry) => entry.customerId === customer.id && entry.archivedAt === null,
+          );
+          if (owned.length === 1) {
+            doc.vehicle = {
+              name: owned[0].vehicleName,
+              licensePlate: owned[0].licensePlate,
+              vin: owned[0].vin,
+              firstRegistration: owned[0].firstRegistration,
+              mileage: "",
+            };
+          }
+        }
+        const entry = {
+          summary: {
+            id: nextId("rep"),
+            vehicleId,
+            customerName: doc.recipient.name,
+            vehicleName: doc.vehicle.name,
+            licensePlate: doc.vehicle.licensePlate,
+            reportDate: doc.reportDate,
+            title: doc.title,
+            createdAt: timestamp,
+            updatedAt: timestamp,
+          },
+          doc,
+          discarded: false,
+        };
+        reports.push(entry);
+        return {
+          result: { ...entry.summary, doc: structuredClone(entry.doc) } as VehicleReportDetail,
+        };
+      }
+      case "update_vehicle_report": {
+        const id = String(args.id ?? "");
+        const input = args.doc as VehicleReportDoc;
+        const report = reports.find((entry) => entry.summary.id === id && !entry.discarded);
+        if (!report) throw notFound("Fahrzeugbericht nicht gefunden");
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(input.reportDate)) {
+          throw validation("reportDate", "Datum fehlt oder ist kein gültiges Datum");
+        }
+        const normalized: VehicleReportDoc = {
+          recipient: {
+            name: cleanLine(input.recipient.name),
+            extra: cleanLine(input.recipient.extra),
+            street: cleanLine(input.recipient.street),
+            zip: cleanLine(input.recipient.zip, 12),
+            city: cleanLine(input.recipient.city),
+          },
+          vehicle: {
+            name: cleanLine(input.vehicle.name),
+            licensePlate: cleanLine(input.vehicle.licensePlate, 20).toUpperCase(),
+            vin: String(input.vehicle.vin ?? "")
+              .replace(/\s+/g, "")
+              .toUpperCase()
+              .slice(0, 25),
+            firstRegistration: cleanLine(input.vehicle.firstRegistration, 12),
+            mileage: cleanLine(input.vehicle.mileage, 20),
+          },
+          reportDate: input.reportDate,
+          title: cleanLine(input.title),
+          body: cleanText(input.body, 20_000),
+        };
+        report.doc = normalized;
+        report.summary = {
+          ...report.summary,
+          customerName: normalized.recipient.name,
+          vehicleName: normalized.vehicle.name,
+          licensePlate: normalized.vehicle.licensePlate,
+          reportDate: normalized.reportDate,
+          title: normalized.title,
+          updatedAt: nextTimestamp(),
+        };
+        return {
+          result: { ...report.summary, doc: structuredClone(report.doc) } as VehicleReportDetail,
+        };
+      }
+      case "discard_vehicle_report": {
+        const id = String(args.id ?? "");
+        const report = reports.find((entry) => entry.summary.id === id && !entry.discarded);
+        if (!report) throw notFound("Fahrzeugbericht nicht gefunden");
+        report.discarded = true;
+        return { result: null };
+      }
+      case "restore_vehicle_report": {
+        const id = String(args.id ?? "");
+        const report = reports.find((entry) => entry.summary.id === id);
+        if (!report) throw notFound("Fahrzeugbericht nicht gefunden");
+        report.discarded = false;
+        return {
+          result: { ...report.summary, doc: structuredClone(report.doc) } as VehicleReportDetail,
+        };
+      }
+      case "preview_vehicle_report": {
+        const id = String(args.id ?? "");
+        const report = reports.find((entry) => entry.summary.id === id && !entry.discarded);
+        if (!report) throw notFound("Fahrzeugbericht nicht gefunden");
+        const title = [
+          report.doc.title || "Fahrzeugbericht",
+          report.doc.recipient.name,
+          report.doc.vehicle.licensePlate,
+          report.doc.body.slice(0, 40),
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        return {
+          result: [
+            encodeSvg(
+              `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 595.28 841.89"><title>${escapeXml(
+                title,
+              )}</title><rect width="595.28" height="841.89" fill="#ffffff"/></svg>`,
+            ),
+          ],
+        };
+      }
+      case "save_vehicle_report_pdf": {
+        const id = String(args.id ?? "");
+        const report = reports.find((entry) => entry.summary.id === id && !entry.discarded);
+        if (!report) throw notFound("Fahrzeugbericht nicht gefunden");
+        if (takeCancel(cmd)) return { result: { saved: false, path: null } };
+        const name = [
+          report.doc.title || "Fahrzeugbericht",
+          report.doc.vehicle.licensePlate,
+          report.doc.recipient.name,
+        ]
+          .filter(Boolean)
+          .join(" ");
+        const path = `/saved/${name.replace(/[\\/:*?"<>|]/g, "-").trim()}.pdf`;
+        files.saved.push(path);
+        return { result: { saved: true, path } };
+      }
+      case "open_vehicle_report_pdf": {
+        const id = String(args.id ?? "");
+        const report = reports.find((entry) => entry.summary.id === id && !entry.discarded);
+        if (!report) throw notFound("Fahrzeugbericht nicht gefunden");
+        const name = [
+          report.doc.title || "Fahrzeugbericht",
+          report.doc.vehicle.licensePlate,
+          report.doc.recipient.name,
+        ]
+          .filter(Boolean)
+          .join(" ");
+        const path = `/opened/${name.replace(/[\\/:*?"<>|]/g, "-").trim()}.pdf`;
+        files.opened.push(path);
+        return { result: path };
+      }
       default:
         return undefined;
     }
@@ -1163,6 +1396,7 @@ export function createFakeInvoices(deps: Deps): FakeInvoices {
       JSON.parse(
         JSON.stringify({
           list,
+          reports,
           settings: state.settings,
           logo: state.logo,
           counters: [...counters.entries()],
@@ -1172,12 +1406,14 @@ export function createFakeInvoices(deps: Deps): FakeInvoices {
     restore: (snapshot) => {
       const copy = JSON.parse(JSON.stringify(snapshot)) as {
         list: FakeInvoice[];
+        reports?: typeof reports;
         settings: InvoiceSettings;
         logo: string | null;
         counters: Array<[string, number]>;
         catalog: InvoiceCatalogEntry[];
       };
       list.splice(0, list.length, ...copy.list);
+      reports.splice(0, reports.length, ...(copy.reports ?? []));
       state.settings = copy.settings;
       state.logo = copy.logo;
       counters.clear();

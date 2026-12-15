@@ -341,6 +341,25 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     "ALTER TABLE customers ADD COLUMN merged_into_id TEXT REFERENCES customers(id);
     CREATE INDEX idx_customers_merged_into
         ON customers (merged_into_id) WHERE merged_into_id IS NOT NULL;",
+    // Version 16: Fahrzeugberichte (gleiche Briefkopf-Vorlage wie Rechnungen, aber
+    // ohne Positionstabelle, Beträge oder Nummernzwang – stattdessen freier Text).
+    "CREATE TABLE vehicle_reports (
+        id            TEXT PRIMARY KEY,
+        vehicle_id    TEXT REFERENCES vehicles(id),
+        customer_name TEXT NOT NULL DEFAULT '',
+        vehicle_name  TEXT NOT NULL DEFAULT '',
+        license_plate TEXT NOT NULL DEFAULT '',
+        report_date   TEXT NOT NULL,
+        title         TEXT NOT NULL DEFAULT '',
+        doc           TEXT NOT NULL,
+        created_at    TEXT NOT NULL,
+        updated_at    TEXT NOT NULL,
+        discarded_at  TEXT
+    );
+    CREATE INDEX idx_vehicle_reports_active
+        ON vehicle_reports (discarded_at, updated_at DESC);
+    CREATE INDEX idx_vehicle_reports_vehicle
+        ON vehicle_reports (vehicle_id);",
 ];
 
 pub const NEWER_SCHEMA_ERROR: &str =

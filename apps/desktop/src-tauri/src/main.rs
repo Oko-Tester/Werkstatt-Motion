@@ -85,6 +85,7 @@ fn main() {
             // harmlos, der nächste Start holt es nach.
             if let Some(conn) = conn.as_ref() {
                 let _ = invoice::store::purge_discarded_drafts(conn);
+                let _ = invoice::reports::purge_discarded_reports(conn);
             }
             // Ebenso die Kopien, die zum Ansehen im PDF-Programm geöffnet wurden.
             let invoices_dir = invoice::files::opened_dir(&data_dir);
@@ -185,6 +186,15 @@ fn main() {
             commands::clear_invoice_export_dir,
             commands::list_invoice_catalog,
             commands::list_invoice_recipients,
+            commands::list_vehicle_reports,
+            commands::get_vehicle_report,
+            commands::create_vehicle_report,
+            commands::update_vehicle_report,
+            commands::discard_vehicle_report,
+            commands::restore_vehicle_report,
+            commands::preview_vehicle_report,
+            commands::save_vehicle_report_pdf,
+            commands::open_vehicle_report_pdf,
             commands::list_customers,
             commands::get_customer,
             commands::create_customer,

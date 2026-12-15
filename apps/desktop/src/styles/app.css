@@ -2481,6 +2481,10 @@ input {
   width: 78px;
 }
 
+.col-archiv.has-invoice.has-report {
+  width: 112px;
+}
+
 .cell-archive {
   white-space: nowrap;
 }

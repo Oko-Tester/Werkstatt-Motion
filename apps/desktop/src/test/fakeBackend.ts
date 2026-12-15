@@ -966,10 +966,12 @@ export function installFakeBackend(seed?: {
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
       .map((entry) => ({ ...entry }));
     const invoiceList = (invoices.handle("list_invoices", {})?.result ?? []) as CustomerDetail["invoices"];
+    const reportList = (invoices.handle("list_vehicle_reports", {})?.result ?? []) as CustomerDetail["reports"];
     return {
       customer: { ...customer },
       vehicles: ownedVehicles,
       invoices: invoiceList.filter((inv) => keys.has(customerKey(inv.customerName))),
+      reports: reportList.filter((rep) => keys.has(customerKey(rep.customerName))),
       openPayments: listOpenPayments().filter((p) => keys.has(customerKey(p.customerName))),
     };
   }

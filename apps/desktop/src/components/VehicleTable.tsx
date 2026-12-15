@@ -40,6 +40,8 @@ interface VehicleTableProps {
   onArchive: (id: string) => void;
   /** Rechnung zu einem Fahrzeug; ohne Angabe gibt es das Symbol nicht. */
   onInvoice?: (id: string) => void;
+  /** Fahrzeugbericht zu einem Fahrzeug; ohne Angabe gibt es das Symbol nicht. */
+  onReport?: (id: string) => void;
   onDraftRowLeave: (draftId: string) => void;
   onMove: (dragId: string, targetId: string) => void;
   onColumnOrderChange: (columnOrder: VehicleColumnId[]) => void;
@@ -103,6 +105,7 @@ export function VehicleTable({
   onToggleStatus,
   onArchive,
   onInvoice,
+  onReport,
   onDraftRowLeave,
   onMove,
   onColumnOrderChange,
@@ -225,7 +228,15 @@ export function VehicleTable({
           {visibleColumns.map((id) => (
             <col key={id} className={COLUMN_META[id].widthClass} />
           ))}
-          <col className={onInvoice === undefined ? "col-archiv" : "col-archiv has-invoice"} />
+          <col
+            className={[
+              "col-archiv",
+              onInvoice !== undefined ? "has-invoice" : "",
+              onReport !== undefined ? "has-report" : "",
+            ]
+              .filter(Boolean)
+              .join(" ")}
+          />
         </colgroup>
         <thead onContextMenu={openColumnMenu}>
           <tr>
@@ -327,6 +338,7 @@ export function VehicleTable({
                 onToggleStatus={onToggleStatus}
                 onArchive={onArchive}
                 onInvoice={onInvoice}
+                onReport={onReport}
                 onDragStart={() => setDragId(vehicle.id)}
                 onDragEnd={resetRowDrag}
                 onDragOver={() => {

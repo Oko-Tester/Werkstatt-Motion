@@ -269,7 +269,7 @@ interface CustomerWorkspaceProps {
  * rechts alle Fahrzeuge, Rechnungen und offenen Beträge dieses Kunden.
  */
 export function CustomerWorkspace({ id, onClose, onOpen }: CustomerWorkspaceProps) {
-  const { vehicles, payments, invoices, customers } = useWorkshop();
+  const { vehicles, payments, invoices, reports, customers } = useWorkshop();
   const { showUndo, clearUndo, showNotice } = useFeedback();
   const [detail, setDetail] = useState<CustomerDetail | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -401,6 +401,14 @@ export function CustomerWorkspace({ id, onClose, onOpen }: CustomerWorkspaceProp
         </button>
         <button
           type="button"
+          className="btn btn-secondary"
+          disabled={busy}
+          onClick={() => void reports.startFromCustomer(customer.id)}
+        >
+          + Bericht
+        </button>
+        <button
+          type="button"
           className="btn btn-primary"
           disabled={busy}
           onClick={() => void invoices.startFromCustomer(customer.id)}
@@ -492,6 +500,7 @@ export function CustomerWorkspace({ id, onClose, onOpen }: CustomerWorkspaceProp
               await Promise.all([load(), customers.refreshSuggestions()]);
             }}
             onStartInvoice={(vehicleId) => void invoices.startFromCustomerVehicle(vehicleId)}
+            onStartReport={(vehicleId) => void reports.startFromCustomerVehicle(vehicleId)}
             onAddToWorkshop={(vehicle) => void vehicles.addFromCustomerVehicle(customer.name, vehicle)}
           />
 
@@ -527,6 +536,46 @@ export function CustomerWorkspace({ id, onClose, onOpen }: CustomerWorkspaceProp
                         <span className="customer-invoice-meta">
                           <strong>{formatCents(invoice.grossCents)}</strong>
                           <InvoiceStateBadge state={state} />
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+
+          <section className="invoice-card" aria-labelledby="customer-reports-title">
+            <div className="invoice-card-heading">
+              <h3 id="customer-reports-title">Berichte</h3>
+              <span className="invoice-card-note">{detail.reports.length}</span>
+            </div>
+            {detail.reports.length === 0 ? (
+              <p className="customer-empty-note">Noch keine Berichte für diesen Kunden.</p>
+            ) : (
+              <ul className="customer-record-list">
+                {detail.reports.map((report) => {
+                  const title = report.title.trim() === "" ? "Fahrzeugbericht" : report.title;
+                  return (
+                    <li key={report.id} className="customer-record-row">
+                      <button
+                        type="button"
+                        className="customer-invoice-link"
+                        onClick={() => reports.open(report.id)}
+                      >
+                        <span className="customer-record-main">
+                          <strong>{title}</strong>
+                          <span>
+                            {[
+                              formatInvoiceDate(report.reportDate),
+                              report.licensePlate || report.vehicleName,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </span>
+                        </span>
+                        <span className="customer-invoice-meta">
+                          <span className="invoice-badge">Bericht</span>
                         </span>
                       </button>
                     </li>

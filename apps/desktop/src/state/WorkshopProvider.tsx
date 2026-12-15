@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import * as api from "../api";
 import { toApiError } from "../api";
@@ -11,6 +11,7 @@ import { useCustomerBridge } from "./useCustomerBridge";
 import { useDraftSupport } from "./useDraftSupport";
 import { useInvoiceBridge } from "./useInvoiceBridge";
 import { usePayments } from "./usePayments";
+import { useReportBridge } from "./useReportBridge";
 import { useSecretArea } from "./useSecretArea";
 import { useVehicles } from "./useVehicles";
 
@@ -58,7 +59,19 @@ function useWorkshopState() {
   const { openArea } = useAreaNavigation();
   const payments = usePayments({ feedback, drafts: draftSupport });
   const customers = useCustomerBridge({ openArea, refreshSuggestions: refreshCustomerSuggestions });
-  const invoices = useInvoiceBridge({ feedback, openArea, refreshPayments: payments.refresh });
+  const closeReportRef = useRef<() => void>(() => {});
+  const invoices = useInvoiceBridge({
+    feedback,
+    openArea,
+    refreshPayments: payments.refresh,
+    onOpenInvoice: () => closeReportRef.current(),
+  });
+  const reports = useReportBridge({
+    feedback,
+    openArea,
+    onOpenReport: () => invoices.close(),
+  });
+  closeReportRef.current = reports.close;
   const vehicles = useVehicles({
     feedback,
     drafts: draftSupport,
@@ -120,6 +133,7 @@ function useWorkshopState() {
     secret.close();
     customers.close();
     invoices.close();
+    reports.close();
     vehicles.setDrafts([]);
     payments.setDrafts([]);
     draftSupport.setFieldErrors({});
@@ -132,6 +146,7 @@ function useWorkshopState() {
     payments,
     customers,
     invoices,
+    reports,
     secret,
     draftSupport,
     customerSuggestions,
