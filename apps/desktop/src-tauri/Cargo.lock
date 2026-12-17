@@ -4615,7 +4615,7 @@ dependencies = [
 
 [[package]]
 name = "werkstatt-motion"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
