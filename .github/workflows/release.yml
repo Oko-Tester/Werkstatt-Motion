@@ -9,8 +9,38 @@ permissions:
   contents: write
 
 jobs:
+  prepare:
+    name: Release-Entwurf anlegen
+    runs-on: ubuntu-latest
+    outputs:
+      release_id: ${{ steps.create.outputs.release_id }}
+    steps:
+      - name: Repository auschecken
+        uses: actions/checkout@v4
+
+      - name: Tag und App-Version vergleichen
+        run: node -e "const version = require('./apps/desktop/src-tauri/tauri.conf.json').version; const expected = 'v' + version; if (process.env.GITHUB_REF_NAME !== expected) { console.error('Tag ' + process.env.GITHUB_REF_NAME + ' passt nicht zur App-Version ' + version); process.exit(1); }"
+
+      # Genau einen Entwurf vorab anlegen, damit Windows- und Linux-Job immer in
+      # dasselbe Release hochladen und nie zwei getrennte Entwürfe entstehen.
+      - name: Einzelnen Release-Entwurf anlegen
+        id: create
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          RELEASE_ID=$(gh api "repos/$GITHUB_REPOSITORY/releases" \
+            -f tag_name="$GITHUB_REF_NAME" \
+            -f name="Werkstatt Motion $GITHUB_REF_NAME" \
+            -f body=$'Installationsdateien für Werkstatt Motion:\n\n- Windows x64: `.exe`\n- Linux x64 (Debian, Ubuntu, Linux Mint): `.deb`\n- Linux x64 (weitere Distributionen): `.AppImage`\n\nVor jedem automatischen Update erstellt die App ein Sicherheits-Backup\nim Anwendungsdatenverzeichnis des Betriebssystems.' \
+            -F draft=true \
+            -F prerelease=false \
+            -F generate_release_notes=true \
+            --jq '.id')
+          echo "release_id=$RELEASE_ID" >> "$GITHUB_OUTPUT"
+
   release:
     name: ${{ matrix.name }}
+    needs: [prepare]
     strategy:
       fail-fast: false
       matrix:
@@ -58,7 +88,7 @@ jobs:
       - name: Abhängigkeiten installieren
         run: pnpm install --frozen-lockfile
 
-      - name: Pakete signieren und Release-Entwurf erstellen
+      - name: Pakete signieren und in Release-Entwurf hochladen
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -82,9 +112,30 @@ jobs:
             Vor jedem automatischen Update erstellt die App ein Sicherheits-Backup
             im Anwendungsdatenverzeichnis des Betriebssystems.
           # Unveränderliche GitHub-Releases dürfen nach der Veröffentlichung
-          # keine neuen Assets mehr annehmen. Deshalb zuerst den vollständigen
-          # Entwurf inklusive aller Pakete, Signaturen und latest.json erzeugen.
+          # keine neuen Assets mehr annehmen. Deshalb bleibt das Release ein Entwurf,
+          # bis der publish-Job alle Plattform-Pakete geprüft hat.
           releaseDraft: true
           prerelease: false
           generateReleaseNotes: true
           updaterJsonPreferNsis: true
+
+  publish:
+    name: Release prüfen und veröffentlichen
+    needs: [prepare, release]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Vollständigkeit prüfen und Release freigeben
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+        run: |
+          ASSETS=$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets" --jq '.[].name')
+          echo "Vorhandene Assets:"
+          echo "$ASSETS"
+          for pattern in '\.exe$' '\.deb$' '\.AppImage$' '^latest\.json$'; do
+            if ! echo "$ASSETS" | grep -Eq "$pattern"; then
+              echo "::error::Fehlendes Release-Asset für Muster: $pattern"
+              exit 1
+            fi
+          done
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -F draft=false
